@@ -12,11 +12,11 @@ extension Array where Element == ImmichAlbum {
             switch (left.sortDate, right.sortDate) {
             case let (leftDate?, rightDate?):
                 if leftDate == rightDate {
-                    return left.albumName.localizedStandardCompare(right.albumName) == .orderedAscending
+                    return left.displayName.localizedStandardCompare(right.displayName) == .orderedAscending
                 }
                 return order == .newestFirst ? leftDate > rightDate : leftDate < rightDate
             case (nil, nil):
-                return left.albumName.localizedStandardCompare(right.albumName) == .orderedAscending
+                return left.displayName.localizedStandardCompare(right.displayName) == .orderedAscending
             case (_?, nil):
                 return true
             case (nil, _?):

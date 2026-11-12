@@ -11,11 +11,11 @@ struct AlbumSettingsView: View {
                 Picker("Album", selection: $settings.destinationAlbumID) {
                     Text("None").tag("")
                     ForEach(albums) { album in
-                        Text(album.albumName).tag(album.id)
+                        Text(album.displayName).tag(album.id)
                     }
                 }
                 .onChange(of: settings.destinationAlbumID) { _, id in
-                    settings.destinationAlbumName = albums.first { $0.id == id }?.albumName ?? ""
+                    settings.destinationAlbumName = albums.first { $0.id == id }?.displayName ?? ""
                 }
             } header: {
                 Text("Pull-down album")

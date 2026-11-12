@@ -96,7 +96,7 @@ struct MainView: View {
                 ForEach(sidebarAlbums) { album in
                     Label {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(album.albumName).lineLimit(1)
+                            Text(album.displayName).lineLimit(1)
                             Text("\(album.assetCount) items")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -193,7 +193,7 @@ struct MainView: View {
         let query = albumSearch.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return displayAlbums }
         return displayAlbums.filter {
-            $0.albumName.localizedCaseInsensitiveContains(query)
+            $0.displayName.localizedCaseInsensitiveContains(query)
         }
     }
 

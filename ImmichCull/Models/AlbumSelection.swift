@@ -38,7 +38,7 @@ enum AlbumSelection: Identifiable, Hashable, Sendable {
         case .entireLibrary:
             String(localized: "Entire library")
         case .albums(let albums):
-            albums.map(\.albumName).joined(separator: ", ")
+            albums.map(\.displayName).joined(separator: ", ")
         case .notInAnyAlbum:
             String(localized: "Not in any album")
         }

@@ -109,7 +109,7 @@ struct SettingsView: View {
                     Picker("Album", selection: $settings.destinationAlbumID) {
                         Text("None").tag("")
                         ForEach(sortedAlbums) { album in
-                            Text(album.albumName).tag(album.id)
+                            Text(album.displayName).tag(album.id)
                         }
                     }
                     .pickerStyle(.navigationLink)
@@ -149,7 +149,7 @@ struct SettingsView: View {
                 }
             }
             .onChange(of: settings.destinationAlbumID) {
-                settings.destinationAlbumName = albums.first { $0.id == settings.destinationAlbumID }?.albumName ?? ""
+                settings.destinationAlbumName = albums.first { $0.id == settings.destinationAlbumID }?.displayName ?? ""
             }
             .task {
                 await loadAlbums()

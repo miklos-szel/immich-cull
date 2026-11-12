@@ -12,7 +12,7 @@ struct AlbumRowView: View {
             HStack(spacing: 12) {
                 thumbnail
                 VStack(alignment: .leading) {
-                    Text(album.albumName)
+                    Text(album.displayName)
                         .foregroundStyle(.primary)
                     Text("^[\(album.assetCount) item](inflect: true)")
                         .font(.subheadline)

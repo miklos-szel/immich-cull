@@ -315,7 +315,7 @@ struct LibraryGridView: View {
                         Text("No other albums")
                     } else {
                         ForEach(addableAlbums) { album in
-                            Button(album.albumName) { addSelected(to: album) }
+                            Button(album.displayName) { addSelected(to: album) }
                         }
                     }
                 } label: {
@@ -472,7 +472,7 @@ struct LibraryGridView: View {
                 if album.id == settings.destinationAlbumID {
                     for id in ids { states[id, default: AssetCullState()].isInDestinationAlbum = true }
                 }
-                toast = "Added \(ids.count) to \(album.albumName)"
+                toast = "Added \(ids.count) to \(album.displayName)"
                 selectedIDs = []
                 onChanged(0)
             } catch {
