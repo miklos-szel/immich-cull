@@ -42,6 +42,16 @@
       },
       "versions": [
         {
+          "version": "1.2.0",
+          "buildVersion": "7",
+          "date": "2026-12-07",
+          "localizedDescription": "**New on macOS:**\n- **Similar Photos & Duplicates tools:** Find capture-time bursts split by visual similarity or review Immich's detected duplicates side-by-side, mark rejects, and delete everything in one batch (with Undo Mark, automatic culled tagging for keepers, file size & album badges, resizable previews via slider or ⌘− / ⌘=, and one-click “Mark Exact Copies” for duplicates).\n- **Right-click menus & Image → Move to Trash:** Trash, file into an album, or start culling from any shot without needing keyboard shortcuts.\n- **Deck HUD & toolbar polish:** Live action feedback, cleaner single-bar deck controls, and smoother keyboard grid selection (Shift-arrow range growth, cursor auto-scroll, filter persistence).\n\n**New on both iOS & macOS:**\n- **Zoom & Photo Info inspector:** Pinch / double-tap zoom on iOS (`Z` / double-click on macOS) to check focus in the deck, and open the Photo Info sheet/popover (`I` on macOS) for EXIF metadata, file size, dimensions, and album memberships.\n- **Hide Already-Culled in grids:** Filter out already-reviewed photos while browsing any grid, plus album search and Add-to-Album from the iOS browse grid.\n- **Faster loading & smoother scrolling:** Pre-decoded memory image cache, bounded concurrent downloads with request deduplication, incremental macOS grid paging, and alphabetical album lists (with blank-titled albums named “Untitled” + date range).\n\n**Fixes on both:**\n- Videos pause automatically when opening sheets/info/overview and release cleanly when advancing.\n- Safer trash bin batch handling, dismissible deck errors, Retry preserving the starting photo, and clean rollback on failed grid trashes.",
+          "downloadURL": "https://github.com/miklos-szel/immich-cull/releases/download/v1.2.0/ImmichCull.ipa",
+          "size": 2519491,
+          "sha256": "a046a636e7477df4154928acf77b67b600f2bafd7ad47cd2d073c092ad6ae3c7",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.1",
           "buildVersion": "4",
           "date": "2026-09-30",
