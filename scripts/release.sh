@@ -75,7 +75,7 @@ fi
 
 # Anything between here and the commit can fail; don't leave a half-bumped
 # project or a manifest pointing at an asset that was never uploaded.
-restore_tracked() { git checkout -- "$PROJECT_YML" ImmichCull/Info.plist apps.json 2>/dev/null || true; }
+restore_tracked() { git checkout -- "$PROJECT_YML" ImmichCull/Info.plist apps.json Casks/immich-cull.rb 2>/dev/null || true; }
 trap restore_tracked ERR INT TERM
 
 # The version lives in project.yml as MARKETING_VERSION / CURRENT_PROJECT_VERSION.
@@ -204,13 +204,24 @@ PY
 python3 -m json.tool apps.json > /dev/null
 echo "==> apps.json: $VERSION ($SIZE bytes)"
 
+# --- homebrew cask -----------------------------------------------------------
+
+CASK_FILE="Casks/immich-cull.rb"
+if [ -f "$CASK_FILE" ]; then
+    sed -i '' \
+        -e "s/^  version \".*\"/  version \"$VERSION\"/" \
+        -e "s/^  sha256 \".*\"/  sha256 \"$DMG_SHA\"/" \
+        "$CASK_FILE"
+    echo "==> $CASK_FILE: $VERSION ($DMG_SHA)"
+fi
+
 # --- publish -----------------------------------------------------------------
 # Push before creating the release: gh tags the pushed commit, and the manifest
 # is only reachable once raw.githubusercontent.com picks the commit up (~5 min
 # of CDN cache), by which time the asset below is long since uploaded.
 
 trap - ERR INT TERM
-git add "$PROJECT_YML" ImmichCull/Info.plist apps.json
+git add "$PROJECT_YML" ImmichCull/Info.plist apps.json Casks/immich-cull.rb
 git commit -m "release: $TAG"
 git tag "$TAG" 2>/dev/null || true
 git push origin main
