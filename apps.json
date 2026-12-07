@@ -42,6 +42,16 @@
       },
       "versions": [
         {
+          "version": "1.2.1",
+          "buildVersion": "8",
+          "date": "2026-12-07",
+          "localizedDescription": "**Fixes on macOS:**\n- **Entire Library pagination:** Scrolling past the first 500 items now smoothly loads subsequent pages instead of stopping at 500, with a `Load More` fallback on transient errors.\n- **Large-library scroll responsiveness:** Eliminated per-cell `GeometryReader`/`PreferenceKey` frame merges, per-tile loading spinners, and excessive `@State` churn during paging so scrolling large libraries stays responsive.\n- **Similar Photos blank previews:** Fixed an image-loader cancellation race, prioritized full previews ahead of background sidebar thumbnails, and wired cached thumbnails as immediate placeholders/fallbacks in Similar Photos cards.\n\n**Fixes on both:**\n- Race-free waiter tracking and cancellation in `ImageLoader`, higher concurrency (8 slots), and a 30s request timeout.",
+          "downloadURL": "https://github.com/miklos-szel/immich-cull/releases/download/v1.2.1/ImmichCull.ipa",
+          "size": 2521720,
+          "sha256": "a23ec04e3ccbe69ec1f1badb457a4e2262b6b0c834cae05c7e014e1a319c0909",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.2.0",
           "buildVersion": "7",
           "date": "2026-12-07",
