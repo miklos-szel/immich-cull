@@ -18,7 +18,7 @@ final class CullSession {
     }
 
     private static let maxAssets = 5000
-    private static let prefetchDepth = 3
+    private static let prefetchDepth = 6
 
     private let client: ImmichClient
     private let selection: AlbumSelection
@@ -35,6 +35,9 @@ final class CullSession {
     /// True while turning `offersCulled` on fetches the culled assets the run
     /// skipped at load.
     private(set) var isLoadingCulled = false
+    /// True while pages beyond page 1 are still streaming into the tail of the
+    /// queue after progressive startup.
+    private(set) var isLoadingMoreAssets = false
     /// Tag values (full paths) that mean "already culled" for skipping assets.
     private let checkedTagNames: [String]
     /// The single tag value written when marking an asset culled.
@@ -89,6 +92,8 @@ final class CullSession {
 
     private var checkedTag: ImmichTag?
     private var undoStack: [CullActionRecord] = []
+    private var backgroundLoadTask: Task<Void, Never>?
+    private var loadedAssetIDs: Set<String> = []
     /// Set by `goToPreviousImage`, cleared by the next action.
     private var undoSuppressed = false
     /// Trashed assets already handed to the local-library cleanup.
@@ -111,6 +116,19 @@ final class CullSession {
 
     var current: ImmichAsset? { queue.first }
     var upNext: ImmichAsset? { queue.dropFirst().first }
+    /// Up to 8 most recently reviewed non-deleted assets (oldest first), for
+    /// rendering context to the left of `current` in the deck filmstrip.
+    var recentReviewedAssets: [ImmichAsset] {
+        var seen: Set<String> = []
+        var items: [ImmichAsset] = []
+        for record in undoStack.reversed() where record.kind != .trash {
+            if seen.insert(record.asset.id).inserted {
+                items.append(record.asset)
+                if items.count >= 8 { break }
+            }
+        }
+        return items.reversed()
+    }
     /// What `undo` would bring back — including a deletion.
     var previousAsset: ImmichAsset? { undoStack.last?.asset }
     /// False right after a back-step: see `goToPreviousImage` for why.
@@ -136,7 +154,10 @@ final class CullSession {
         for (id, state) in assetStates {
             let initial = initialStates[id] ?? AssetCullState()
             if state.isFavorite && !initial.isFavorite { result.favorited += 1 }
-            if state.isInDestinationAlbum && !initial.isInDestinationAlbum { result.savedToAlbum += 1 }
+            if (state.isInDestinationAlbum && !initial.isInDestinationAlbum)
+                || (lastAction[id] == .saveToAlbum && !initial.isInDestinationAlbum) {
+                result.savedToAlbum += 1
+            }
         }
         return result
     }
@@ -168,9 +189,13 @@ final class CullSession {
         alsoDeleteFromPhotos = settings.alsoDeleteFromPhotos
     }
 
-    /// Loads the run. `focusAssetID` opens it on that asset — even one that is
-    /// already culled and would otherwise be excluded, since the user picked it.
+    /// Loads the run progressively: page 1 (up to 250 offerable items) moves the
+    /// deck to `.active` immediately so photo #1 appears without waiting for
+    /// 5,000 items to page, while remaining pages stream into the queue tail.
     func start(focusAssetID: String? = nil) async {
+        backgroundLoadTask?.cancel()
+        backgroundLoadTask = nil
+        isLoadingMoreAssets = false
         phase = .loading
         do {
             // The tag is needed for marking even when checked assets are re-offered.
@@ -197,14 +222,46 @@ final class CullSession {
             culledAtLoad = checkedIDs
             self.focusAssetID = focusAssetID
             didFetchCulled = offersCulled
-            var assets = try await fetchAllAssets(excluding: offersCulled ? [] : checkedIDs)
+            let excluded = offersCulled ? Set<String>() : checkedIDs
+
+            // Fetch pages until we have at least one offerable batch (or exhaust the server).
+            var assets: [ImmichAsset] = []
+            var seen: Set<String> = []
+            var nextPage: Int? = 1
+            while let page = nextPage, assets.count < Self.maxAssets {
+                let result = try await client.searchAssets(
+                    page: page, size: ImmichClient.pageSize, order: order.apiValue,
+                    albumIDs: selection.albumIDs, tagIDs: nil,
+                    isNotInAlbum: selection.isNotInAlbum ? true : nil,
+                    visibility: "timeline"
+                )
+                for item in result.assets.items where seen.insert(item.id).inserted {
+                    if (item.type == .image || item.type == .video) && !excluded.contains(item.id) {
+                        assets.append(item)
+                        if assets.count >= Self.maxAssets { break }
+                    }
+                }
+                if let next = result.assets.nextPage, let nextInt = Int(next),
+                   nextInt > page, assets.count < Self.maxAssets {
+                    nextPage = nextInt
+                } else {
+                    nextPage = nil
+                }
+                // Ready as soon as we have at least one item matching the active filter.
+                if assets.contains(where: { mediaFilter.includes($0.type) }) {
+                    break
+                }
+            }
+
             if let focusAssetID, !assets.contains(where: { $0.id == focusAssetID }),
                let focus = try? await client.asset(id: focusAssetID),
                !(focus.isTrashed ?? false), mediaFilter.includes(focus.type) {
                 assets.append(focus)
+                seen.insert(focus.id)
             }
 
             allAssets = assets
+            loadedAssetIDs = Set(assets.map(\.id))
             loadOrder = Dictionary(uniqueKeysWithValues: assets.enumerated().map { ($1.id, $0) })
             queue = allAssets.filter(isOfferable)
             albumMemberIDs = hasDestinationAlbum ? await membersTask : []
@@ -217,9 +274,82 @@ final class CullSession {
             }
             prefetchUpcoming()
             assertConsistent()
+
+            if let resumePage = nextPage, allAssets.count < Self.maxAssets {
+                startBackgroundPaging(from: resumePage, initialSeen: seen, excluding: excluded)
+            }
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    private func startBackgroundPaging(from startPage: Int, initialSeen: Set<String>,
+                                       excluding excludedIDs: Set<String>) {
+        isLoadingMoreAssets = true
+        backgroundLoadTask = Task { @MainActor [weak self] in
+            defer { self?.isLoadingMoreAssets = false }
+            var seen = initialSeen
+            var page: Int? = startPage
+            while let currentPage = page, let self, !Task.isCancelled, self.allAssets.count < Self.maxAssets {
+                do {
+                    let result = try await self.client.searchAssets(
+                        page: currentPage, size: ImmichClient.pageSize, order: self.order.apiValue,
+                        albumIDs: self.selection.albumIDs, tagIDs: nil,
+                        isNotInAlbum: self.selection.isNotInAlbum ? true : nil,
+                        visibility: "timeline"
+                    )
+                    guard !Task.isCancelled else { return }
+                    let budget = max(0, Self.maxAssets - self.allAssets.count)
+                    var added: [ImmichAsset] = []
+                    for item in result.assets.items where seen.insert(item.id).inserted {
+                        guard (item.type == .image || item.type == .video),
+                              !excludedIDs.contains(item.id),
+                              !self.loadedAssetIDs.contains(item.id) else { continue }
+                        added.append(item)
+                        if added.count >= budget { break }
+                    }
+                    if !added.isEmpty {
+                        let base = self.allAssets.count
+                        let seeded = AssetStateSeeder.states(
+                            for: added,
+                            checkedIDs: self.culledAtLoad,
+                            albumMemberIDs: self.albumMemberIDs
+                        )
+                        self.mutate {
+                            for (offset, asset) in added.enumerated() {
+                                self.loadOrder[asset.id] = base + offset
+                                self.loadedAssetIDs.insert(asset.id)
+                                self.assetStates[asset.id] = seeded[asset.id]
+                                self.initialStates[asset.id] = seeded[asset.id]
+                            }
+                            self.allAssets += added
+                            let offerable = added.filter(self.isOfferable)
+                            if !offerable.isEmpty {
+                                self.queue += offerable
+                                if self.phase == .finished {
+                                    self.phase = .active
+                                }
+                            }
+                        }
+                        self.prefetchUpcoming()
+                    }
+                    if let next = result.assets.nextPage, let nextInt = Int(next),
+                       nextInt > currentPage, self.allAssets.count < Self.maxAssets {
+                        page = nextInt
+                    } else {
+                        page = nil
+                    }
+                } catch {
+                    // Stop streaming quietly on transient error; already-loaded items stay usable.
+                    return
+                }
+            }
+        }
+    }
+
+    /// Waits for background progressive paging to finish; used by unit tests.
+    func waitForBackgroundLoad() async {
+        await backgroundLoadTask?.value
     }
 
     /// Ends the run. Waits for queued server work — so nothing the user did is
@@ -230,6 +360,9 @@ final class CullSession {
     /// the summary screen skipped it entirely when a run was closed early, and
     /// ran it before an "Undo Last" could restore something it had deleted.
     func close() async {
+        backgroundLoadTask?.cancel()
+        backgroundLoadTask = nil
+        isLoadingMoreAssets = false
         await waitForPendingWork()
         guard alsoDeleteFromPhotos else { return }
         let toClean = trashedAssets.filter { !cleanedIDs.contains($0.id) }
@@ -261,6 +394,17 @@ final class CullSession {
         }
         guard let current else { return }
         commit(state(for: current).isInDestinationAlbum ? .removeFromAlbum : .saveToAlbum)
+    }
+
+    /// Files the current asset into any chosen album (from the Quick Album
+    /// Picker) with full undo, rollback, and culled-tag consistency.
+    func saveCurrent(toAlbum albumID: String) {
+        guard !albumID.isEmpty, current != nil else { return }
+        if albumID == destinationAlbumID {
+            saveCurrentToAlbum()
+            return
+        }
+        commit(.saveToAlbum, targetAlbumID: albumID)
     }
 
     /// Favorites the current asset, or un-favorites it if it already is.
@@ -377,6 +521,7 @@ final class CullSession {
         let states = AssetStateSeeder.states(for: fetched, checkedIDs: culled, albumMemberIDs: albumMemberIDs)
         for (index, asset) in fetched.enumerated() {
             loadOrder[asset.id] = allAssets.count + index
+            loadedAssetIDs.insert(asset.id)
             assetStates[asset.id] = states[asset.id]
             initialStates[asset.id] = states[asset.id]
         }
@@ -499,10 +644,11 @@ final class CullSession {
 
     // MARK: Local bookkeeping
 
-    private func record(for asset: ImmichAsset, kind: CullActionKind) -> CullActionRecord {
+    private func record(for asset: ImmichAsset, kind: CullActionKind,
+                        targetAlbumID: String? = nil) -> CullActionRecord {
         // Snapshotted before applyState, which is what sets isChecked.
         CullActionRecord(asset: asset, kind: kind, wasChecked: state(for: asset).isChecked,
-                         priorAction: lastAction[asset.id])
+                         priorAction: lastAction[asset.id], targetAlbumID: targetAlbumID)
     }
 
     /// The local half of an action. Does not touch the queue.
@@ -513,7 +659,7 @@ final class CullSession {
         if record.kind == .trash {
             trashedAssets.append(record.asset)
         }
-        applyState(record.kind, to: id)
+        applyState(record)
         undoStack.append(record)
     }
 
@@ -542,16 +688,18 @@ final class CullSession {
 
     /// Applied optimistically, at swipe time rather than when the request
     /// lands, so the badge flips with the gesture.
-    private func applyState(_ kind: CullActionKind, to assetID: String) {
+    private func applyState(_ record: CullActionRecord) {
+        let assetID = record.asset.id
         var state = assetStates[assetID] ?? AssetCullState()
-        switch kind {
+        let affectsDestination = record.targetAlbumID == nil || record.targetAlbumID == destinationAlbumID
+        switch record.kind {
         case .trash: break
         case .skip: state.isChecked = true
         case .saveToAlbum:
-            state.isInDestinationAlbum = true
+            if affectsDestination { state.isInDestinationAlbum = true }
             state.isChecked = true
         case .removeFromAlbum:
-            state.isInDestinationAlbum = false
+            if affectsDestination { state.isInDestinationAlbum = false }
             state.isChecked = true
         case .favorite:
             state.isFavorite = true
@@ -569,6 +717,7 @@ final class CullSession {
     private func revertState(_ record: CullActionRecord) {
         let assetID = record.asset.id
         var state = assetStates[assetID] ?? AssetCullState()
+        let affectsDestination = record.targetAlbumID == nil || record.targetAlbumID == destinationAlbumID
         // Restored rather than cleared: the asset may have carried the tag
         // before the swipe, in which case the swipe didn't make it checked and
         // the undo shouldn't make it unchecked.
@@ -576,12 +725,13 @@ final class CullSession {
         case .trash: break
         case .skip: state.isChecked = record.wasChecked
         case .saveToAlbum:
-            state.isInDestinationAlbum = false
+            if affectsDestination { state.isInDestinationAlbum = false }
             state.isChecked = record.wasChecked
         case .favorite:
             state.isFavorite = false
             state.isChecked = record.wasChecked
-        case .removeFromAlbum: state.isInDestinationAlbum = true
+        case .removeFromAlbum:
+            if affectsDestination { state.isInDestinationAlbum = true }
         case .unfavorite: state.isFavorite = true
         }
         assetStates[assetID] = state
@@ -598,9 +748,9 @@ final class CullSession {
 
     // MARK: Server work
 
-    private func commit(_ kind: CullActionKind) {
+    private func commit(_ kind: CullActionKind, targetAlbumID: String? = nil) {
         guard let asset = queue.first else { return }
-        let record = record(for: asset, kind: kind)
+        let record = record(for: asset, kind: kind, targetAlbumID: targetAlbumID)
         mutate {
             queue.removeFirst()
             applyLocal(record)
@@ -659,9 +809,11 @@ final class CullSession {
             case .skip:
                 try await markChecked(asset)
             case .saveToAlbum:
-                try await client.addAssets(toAlbum: destinationAlbumID, ids: [asset.id])
+                let albumID = record.targetAlbumID ?? destinationAlbumID
+                try await client.addAssets(toAlbum: albumID, ids: [asset.id])
             case .removeFromAlbum:
-                try await client.removeAssets(fromAlbum: destinationAlbumID, ids: [asset.id])
+                let albumID = record.targetAlbumID ?? destinationAlbumID
+                try await client.removeAssets(fromAlbum: albumID, ids: [asset.id])
             case .favorite:
                 try await client.setFavorite(ids: [asset.id], isFavorite: true)
             case .unfavorite:
@@ -744,7 +896,8 @@ final class CullSession {
             case .skip:
                 try await unmarkCheckedIfNewlyChecked(record)
             case .saveToAlbum:
-                try await client.removeAssets(fromAlbum: destinationAlbumID, ids: [record.asset.id])
+                let albumID = record.targetAlbumID ?? destinationAlbumID
+                try await client.removeAssets(fromAlbum: albumID, ids: [record.asset.id])
                 try await unmarkCheckedIfNewlyChecked(record)
             case .favorite:
                 try await client.setFavorite(ids: [record.asset.id], isFavorite: false)
@@ -754,7 +907,8 @@ final class CullSession {
             // was already reviewed before the toggle, so unmarking it here
             // would put it back in the queue on the next run.
             case .removeFromAlbum:
-                try await client.addAssets(toAlbum: destinationAlbumID, ids: [record.asset.id])
+                let albumID = record.targetAlbumID ?? destinationAlbumID
+                try await client.addAssets(toAlbum: albumID, ids: [record.asset.id])
             case .unfavorite:
                 try await client.setFavorite(ids: [record.asset.id], isFavorite: true)
             }
@@ -799,26 +953,14 @@ final class CullSession {
         try await client.untagAssets(tagID: checkedTag.id, assetIDs: [record.asset.id])
     }
 
-    // MARK: Loading
-
-    /// Fetches the full result set up front so trashing assets mid-session
-    /// cannot shift server-side pagination underneath us.
-    ///
-    /// Exclusion happens *inside* the paging, so the cap counts only assets
-    /// still to review. Filtering after a capped fetch meant that once the
-    /// first 5000 were culled, nothing beyond them could ever be offered.
-    private func fetchAllAssets(excluding excludedIDs: Set<String>) async throws -> [ImmichAsset] {
-        try await client.fetchAssets(albumIDs: selection.albumIDs, tagIDs: nil,
-                                     order: order.apiValue, limit: Self.maxAssets,
-                                     isNotInAlbum: selection.isNotInAlbum ? true : nil,
-                                     visibility: "timeline") { asset in
-            (asset.type == .image || asset.type == .video) && !excludedIDs.contains(asset.id)
-        }
-    }
+    // MARK: Prefetching
 
     private func prefetchUpcoming() {
         for asset in queue.prefix(Self.prefetchDepth) {
             ImageLoader.shared.prefetch(url: client.thumbnailURL(assetID: asset.id), apiKey: client.apiKey)
+        }
+        if let prev = priorReviewedAsset {
+            ImageLoader.shared.prefetch(url: client.thumbnailURL(assetID: prev.id), apiKey: client.apiKey)
         }
     }
 

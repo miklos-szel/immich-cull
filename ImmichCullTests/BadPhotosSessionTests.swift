@@ -1,0 +1,106 @@
+import XCTest
+
+/// Verifies `BadPhotosSession`: flagging, instant sensitivity re-evaluation,
+/// batch marking + commit, `bad-reviewed` tagging, filtering, and undo.
+@MainActor
+final class BadPhotosSessionTests: XCTestCase {
+    private var server: MockImmich { MockImmich.current }
+
+    override func setUp() async throws {
+        MockImmich.current = MockImmich()
+    }
+
+    private let defaultTags = ToolReviewTagSettings(reviewTagName: "bad-reviewed", offerReviewed: false)
+
+    private nonisolated static let goodMetrics = PhotoQualityMetrics(
+        peakSharpness: 400, meanSharpness: 250, darkFraction: 0.02, brightFraction: 0.02,
+        lumaStdDev: 55, aestheticsScore: 0.5, isUtility: false, faceQuality: nil,
+        pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
+    )
+    private nonisolated static let blurryMetrics = PhotoQualityMetrics(
+        peakSharpness: 20, meanSharpness: 15, darkFraction: 0.05, brightFraction: 0.05,
+        lumaStdDev: 35, aestheticsScore: 0.0, isUtility: false, faceQuality: nil,
+        pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
+    )
+    private nonisolated static let mildMetrics = PhotoQualityMetrics(
+        peakSharpness: 120, meanSharpness: 90, darkFraction: 0.05, brightFraction: 0.05,
+        lumaStdDev: 40, aestheticsScore: -0.05, isUtility: false, faceQuality: nil,
+        pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
+    )
+
+    func testScanFlagsBadPhotosAndSensitivityReevaluatesWithoutRescanning() async {
+        server.add(.init(id: "good", fileName: "good.jpg"))
+        server.add(.init(id: "blur", fileName: "blur.jpg"))
+        server.add(.init(id: "mild", fileName: "mild.jpg"))
+
+        let metricsByID: [String: PhotoQualityMetrics] = [
+            "good": Self.goodMetrics,
+            "blur": Self.blurryMetrics,
+            "mild": Self.mildMetrics,
+        ]
+        let session = BadPhotosSession(client: MockImmich.client()) { asset, _ in
+            metricsByID[asset.id] ?? .empty
+        }
+
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+        XCTAssertEqual(session.candidates.map(\.id), ["blur"])
+        XCTAssertEqual(session.issueCounts[.blurry], 1)
+
+        let requestsBefore = server.requests("POST", "/api/search/metadata").count
+        session.sensitivity = .aggressive
+        session.rebuildCandidates()
+        XCTAssertEqual(Set(session.candidates.map(\.id)), ["blur", "mild"])
+        XCTAssertEqual(server.requests("POST", "/api/search/metadata").count, requestsBefore,
+                       "changing sensitivity must re-evaluate locally without hitting the server")
+    }
+
+    func testMarkAsReviewedTagsBadReviewedAndHidesUntilFilterEnabled() async {
+        server.add(.init(id: "b1", fileName: "b1.jpg"))
+        server.add(.init(id: "b2", fileName: "b2.jpg"))
+        server.addTag("bad-reviewed", on: ["b2"])
+
+        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+        // b2 was already reviewed so it was skipped.
+        XCTAssertEqual(session.candidates.map(\.id), ["b1"])
+        XCTAssertEqual(session.skippedReviewedCount, 1)
+
+        // Mark b1 as Keep (Reviewed).
+        session.markAsReviewed([session.candidates[0].asset])
+        await session.waitForTagging()
+        XCTAssertTrue(session.candidates.isEmpty)
+        XCTAssertTrue(server.isTagged("b1", with: "bad-reviewed"))
+        XCTAssertFalse(server.isTagged("b1", with: "culled"))
+
+        // Undo removes the tag it wrote and puts b1 back.
+        let focus = session.undo()
+        await session.waitForTagging()
+        XCTAssertEqual(focus, "b1")
+        XCTAssertFalse(server.isTagged("b1", with: "bad-reviewed"))
+        XCTAssertEqual(session.candidates.map(\.id), ["b1"])
+
+        // Enabling Offer Already-Reviewed brings b2 back into the scan.
+        let offering = ToolReviewTagSettings(reviewTagName: "bad-reviewed", offerReviewed: true)
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: offering, forceRefresh: true)
+        XCTAssertEqual(Set(session.candidates.map(\.id)), ["b1", "b2"])
+    }
+
+    func testMarkForDeletionAndCommitSendsOneBatchRequest() async throws {
+        server.add(.init(id: "d1", fileName: "d1.jpg"))
+        server.add(.init(id: "d2", fileName: "d2.jpg"))
+
+        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+
+        session.markForDeletion([session.candidates[0].asset])
+        session.markForDeletion([session.candidates[0].asset])
+        XCTAssertEqual(session.marked.count, 2)
+        XCTAssertTrue(session.candidates.isEmpty)
+        XCTAssertEqual(server.requests("DELETE", "/api/assets").count, 0)
+
+        let trashed = try await session.commitMarked()
+        XCTAssertEqual(Set(trashed.map(\.id)), ["d1", "d2"])
+        XCTAssertEqual(server.requests("DELETE", "/api/assets").count, 1)
+        XCTAssertTrue(session.marked.isEmpty)
+    }
+}

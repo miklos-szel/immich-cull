@@ -11,6 +11,8 @@ struct CullMacView: View {
     /// Pre-existing Immich trash count passed from MainView so the in-deck
     /// trash button badge updates immediately without waiting on statistics.
     var initialTrashCount = 0
+    /// Server albums passed from MainView for the deck's Quick Album Picker (`⇧A`).
+    var albums: [ImmichAlbum] = []
     /// Returns to the library, passing the asset that was on screen so the grid
     /// can scroll back to it, plus the net change to the Immich trash count.
     let onClose: (_ revealAssetID: String?, _ trashDelta: Int) -> Void
@@ -35,7 +37,7 @@ struct CullMacView: View {
                 case .loading:
                     ProgressView("Loading photos…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .active:
-                    CullDeckMacView(session: session, isPaused: showTrash || isClosing)
+                    CullDeckMacView(session: session, albums: albums, isPaused: showTrash || isClosing)
                         .disabled(isClosing)
                 case .finished:
                     CullSummaryMacView(session: session) { close(revealing: nil) }

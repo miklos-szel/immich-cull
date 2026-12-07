@@ -1,8 +1,8 @@
 import XCTest
 
 /// The Similar Photos / Duplicates session: deciding only marks, one commit
-/// sends everything, and the exact-duplicate rule touches only groups whose
-/// copies match in size *and* albums.
+/// sends everything, kept photos receive the dedicated review tag (decoupled
+/// from `culled`), and reviewed groups stay hidden unless `offerReviewed` is on.
 @MainActor
 final class SimilarPhotosSessionTests: XCTestCase {
     private var server: MockImmich { MockImmich.current }
@@ -21,7 +21,7 @@ final class SimilarPhotosSessionTests: XCTestCase {
         return session
     }
 
-    private let tags = CullTagSettings(markTagName: "culled", checkedTagNames: ["culled"], offerCulled: false)
+    private let tags = ToolReviewTagSettings(reviewTagName: "similar-reviewed", offerReviewed: false)
 
     private var trashRequests: Int { server.requests("DELETE", "/api/assets").count }
 
@@ -48,17 +48,13 @@ final class SimilarPhotosSessionTests: XCTestCase {
     }
 
     func testDifferentSizesOrAlbumsAreLeftAlone() async throws {
-        // Same albums (none), different sizes.
         add("s1", size: 100); add("s2", size: 200)
         server.addDuplicateGroup(id: "size", members: ["s1", "s2"])
-        // Same size, different albums: the copies were organised differently.
         add("b1", size: 100); add("b2", size: 100)
         server.addAlbum(id: "only-b1", name: "Only B1", members: ["b1"])
         server.addDuplicateGroup(id: "albums", members: ["b1", "b2"])
-        // Unknown size never counts as equal.
         add("u1", size: nil); add("u2", size: nil)
         server.addDuplicateGroup(id: "unknown", members: ["u1", "u2"])
-        // The one that qualifies.
         add("e1", size: 300); add("e2", size: 300)
         server.addDuplicateGroup(id: "exact", members: ["e1", "e2"])
 
@@ -68,8 +64,6 @@ final class SimilarPhotosSessionTests: XCTestCase {
         XCTAssertEqual(Set(session.groups.map(\.id)), ["size", "albums", "unknown"])
     }
 
-    /// Several groups decided one by one still go out as one request — which
-    /// is what keeps the Photos-library confirmation to a single prompt.
     func testMarksFromManyGroupsCommitTogether() async throws {
         for group in ["x", "y"] {
             add("\(group)1", size: 1); add("\(group)2", size: 2)
@@ -88,7 +82,7 @@ final class SimilarPhotosSessionTests: XCTestCase {
         server.addDuplicateGroup(id: "g", members: ["k1", "k2", "k3"], keep: ["k1"])
         let session = await loadedSession()
         let group = session.groups[0]
-        session.toggleKeep(group.assets[1], in: group)   // keep k2 too
+        session.toggleKeep(group.assets[1], in: group)
         session.mark(group)
         XCTAssertEqual(session.marked.map(\.id), ["k3"])
 
@@ -99,35 +93,36 @@ final class SimilarPhotosSessionTests: XCTestCase {
         XCTAssertFalse(session.canUndoMark)
     }
 
-    /// Marked photos are still on the server, so a rescan finds them again;
-    /// they must not reappear as undecided.
-    func testRescanLeavesMarkedPhotosOut() async throws {
+    func testRescanLeavesMarkedPhotosOutAndHidesReviewedKeepersUntilEnabled() async throws {
         add("r1", size: 1); add("r2", size: 2); add("r3", size: 3)
         server.addDuplicateGroup(id: "g", members: ["r1", "r2", "r3"], keep: ["r1"])
         let session = await loadedSession()
         let group = session.groups[0]
         session.keepOnly(group.assets[0], in: group)
-        session.toggleKeep(group.assets[1], in: group)   // keep r1, r2; mark r3
+        session.toggleKeep(group.assets[1], in: group)   // keep r1 & r2, mark r3
         session.mark(group)
 
         await session.waitForTagging()
 
-        // The keepers are culled now, so the decided group isn't offered…
+        // The keepers are tagged similar-reviewed (and NOT culled), so the group isn't re-offered.
+        XCTAssertTrue(server.isTagged("r1", with: "similar-reviewed"))
+        XCTAssertTrue(server.isTagged("r2", with: "similar-reviewed"))
+        XCTAssertFalse(server.isTagged("r1", with: "culled"))
+
         await session.loadDuplicates(tags: tags)
         XCTAssertTrue(session.groups.isEmpty)
+        XCTAssertEqual(session.hiddenReviewedGroupCount, 1)
         XCTAssertEqual(session.marked.map(\.id), ["r3"])
 
-        // …and when culled photos are offered, the marked one still isn't.
-        let offering = CullTagSettings(markTagName: "culled", checkedTagNames: ["culled"], offerCulled: true)
+        // When Offer Already-Reviewed is enabled, the 2 kept photos reappear; the marked one stays out.
+        let offering = ToolReviewTagSettings(reviewTagName: "similar-reviewed", offerReviewed: true)
         await session.loadDuplicates(tags: offering)
         XCTAssertEqual(session.groups.first?.assets.map(\.id), ["r1", "r2"])
     }
 
-    // MARK: Keepers become culled
-
-    func testKeptPhotosAreTaggedCulledAndUndoRemovesOnlyThatTag() async throws {
+    func testKeptPhotosReceiveReviewTagAndUndoRemovesOnlyNewTags() async throws {
         add("p1", size: 1); add("p2", size: 2); add("p3", size: 3)
-        server.addTag("culled", on: ["p2"])   // culled in an earlier run
+        server.addTag("similar-reviewed", on: ["p2"])
         server.addDuplicateGroup(id: "g", members: ["p1", "p2", "p3"], keep: ["p1"])
         let session = await loadedSession()
         let group = session.groups[0]
@@ -135,23 +130,21 @@ final class SimilarPhotosSessionTests: XCTestCase {
         session.mark(group)
         await session.waitForTagging()
 
-        XCTAssertTrue(server.isTagged("p1", with: "culled"))
-        XCTAssertTrue(server.isTagged("p2", with: "culled"))
-        XCTAssertFalse(server.isTagged("p3", with: "culled"), "a rejected photo isn't culled")
+        XCTAssertTrue(server.isTagged("p1", with: "similar-reviewed"))
+        XCTAssertTrue(server.isTagged("p2", with: "similar-reviewed"))
+        XCTAssertFalse(server.isTagged("p3", with: "similar-reviewed"), "a rejected photo isn't tagged reviewed")
 
         session.undoMark()
         await session.waitForTagging()
-        XCTAssertFalse(server.isTagged("p1", with: "culled"), "undo takes back the tag it wrote")
-        XCTAssertTrue(server.isTagged("p2", with: "culled"), "…but not one that was there before")
+        XCTAssertFalse(server.isTagged("p1", with: "similar-reviewed"), "undo takes back the tag it wrote")
+        XCTAssertTrue(server.isTagged("p2", with: "similar-reviewed"), "…but not one that was there before")
     }
 
-    /// A group where every photo is culled has been decided: a rescan must
-    /// not offer it again — unless culled photos are asked for.
-    func testFullyCulledGroupsAreNotOfferedAgain() async throws {
+    func testFullyReviewedGroupsAreNotOfferedAgainUnlessFilterEnabled() async throws {
         add("c1", size: 1); add("c2", size: 2)
         server.addDuplicateGroup(id: "kept", members: ["c1", "c2"])
         add("n1", size: 1); add("n2", size: 2)
-        server.addTag("culled", on: ["n1"])   // only one of them culled
+        server.addTag("similar-reviewed", on: ["n1"])   // only one of them reviewed
         server.addDuplicateGroup(id: "half", members: ["n1", "n2"])
 
         let session = await loadedSession()
@@ -162,7 +155,7 @@ final class SimilarPhotosSessionTests: XCTestCase {
         await session.loadDuplicates(tags: tags)
         XCTAssertEqual(session.groups.map(\.id), ["half"], "the decided group stays gone")
 
-        let offering = CullTagSettings(markTagName: "culled", checkedTagNames: ["culled"], offerCulled: true)
+        let offering = ToolReviewTagSettings(reviewTagName: "similar-reviewed", offerReviewed: true)
         await session.loadDuplicates(tags: offering)
         XCTAssertEqual(Set(session.groups.map(\.id)), ["kept", "half"])
     }
@@ -188,13 +181,12 @@ final class SimilarPhotosSessionTests: XCTestCase {
 
         let session = await loadedSession()
         let group = try XCTUnwrap(session.groups.first)
-        // User overrides suggestion: keeps m2 and m3, marks suggested m1.
         session.keepOnly(group.assets[1], in: group)
         session.toggleKeep(group.assets[2], in: group)
         session.mark(group)
         await session.waitForTagging()
 
-        let offering = CullTagSettings(markTagName: "culled", checkedTagNames: ["culled"], offerCulled: true)
+        let offering = ToolReviewTagSettings(reviewTagName: "similar-reviewed", offerReviewed: true)
         await session.loadDuplicates(tags: offering)
 
         let rescanned = try XCTUnwrap(session.groups.first)

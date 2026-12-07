@@ -11,6 +11,7 @@ enum SidebarItem: Hashable {
     case album(id: String)
     case similarPhotos
     case duplicates
+    case badPhotos
 }
 
 /// A request to open the culling deck for a selection, optionally at a photo.
@@ -53,7 +54,8 @@ struct MainView: View {
                 // The deck fills the whole (resizable) main window rather than a
                 // fixed-size sheet, so the culling window can be resized freely.
                 CullMacView(selection: request.selection, startAssetID: request.startAssetID,
-                            mediaFilter: request.mediaFilter, initialTrashCount: trashCount) { revealID, trashDelta in
+                            mediaFilter: request.mediaFilter, initialTrashCount: trashCount,
+                            albums: displayAlbums) { revealID, trashDelta in
                     revealAssetID = revealID
                     lastGridFilter = request.mediaFilter
                     cullRequest = nil
@@ -129,6 +131,8 @@ struct MainView: View {
                 Label(SimilarGroupingMode.duplicates.title,
                       systemImage: SimilarGroupingMode.duplicates.systemImage)
                     .tag(SidebarItem.duplicates)
+                Label("Bad Photos", systemImage: "photo.badge.exclamationmark")
+                    .tag(SidebarItem.badPhotos)
             }
             Section("Albums") {
                 ForEach(sidebarAlbums) { album in
@@ -202,6 +206,13 @@ struct MainView: View {
             } actions: {
                 Button("Retry") { Task { await loadAlbums() } }
             }
+        } else if selection == .badPhotos, let client = settings.client {
+            BadPhotosMacView(session: toolSessions.badPhotosSession(client: client),
+                             albums: displayAlbums) { trashed in
+                trashCount += trashed
+                refreshAlbums()
+            }
+            .id(SidebarItem.badPhotos)
         } else if let selection, let mode = toolMode(for: selection), let client = settings.client {
             SimilarPhotosMacView(mode: mode, session: toolSessions.session(for: mode, client: client),
                                  albums: displayAlbums) { trashed in
@@ -230,7 +241,7 @@ struct MainView: View {
         case .entireLibrary: .entireLibrary
         case .notInAnyAlbum: .notInAnyAlbum
         case .album(let id): albums.first { $0.id == id }.map { .albums([$0]) }
-        case .similarPhotos, .duplicates: nil
+        case .similarPhotos, .duplicates, .badPhotos: nil
         }
     }
 

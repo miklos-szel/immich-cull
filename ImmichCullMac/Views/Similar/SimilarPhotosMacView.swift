@@ -27,7 +27,7 @@ struct SimilarPhotosMacView: View {
     @State private var confirmDeleteAll = false
     @State private var toast: String?
 
-    private static let gapOptions: [TimeInterval] = [2, 5, 15, 60]
+    private static let gapOptions: [TimeInterval] = [2, 5, 15, 60, 300, 1800]
 
     var body: some View {
         content
@@ -187,9 +187,12 @@ struct SimilarPhotosMacView: View {
         if session.canUndoMark {
             return String(localized: "Every group has been kept. Use Undo Mark below to revisit a decision.")
         }
+        if session.hiddenReviewedGroupCount > 0 && !settings.offerReviewedSimilar {
+            return String(localized: "All ^[\(session.hiddenReviewedGroupCount) group](inflect: true) here have already been reviewed. Turn on “Offer Already-Reviewed” in the toolbar to revisit them.")
+        }
         switch mode {
         case .similarShots:
-            return String(localized: "No photos taken within \(Int(session.maxGap)) seconds of each other look alike here. Try a longer window or a looser match.")
+            return String(localized: "No photos taken within \(gapLabel(session.maxGap).lowercased()) of each other look alike here. Try a longer window or a looser match.")
         case .duplicates:
             return String(localized: "Immich reports no duplicates. It finds them in a background job (Administration → Jobs → Duplicate Detection).")
         }
@@ -263,7 +266,22 @@ struct SimilarPhotosMacView: View {
                 .help("Mark the extra copies in every group whose copies have the same file size and are in the same albums")
             }
 
+            Menu {
+                Toggle("Offer Already-Reviewed", isOn: Binding(
+                    get: { settings.offerReviewedSimilar },
+                    set: { settings.offerReviewedSimilar = $0 }
+                ))
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: settings.offerReviewedSimilar ? "eye" : "eye.slash")
+                    Text(settings.offerReviewedSimilar ? "Incl. Reviewed" : "Unreviewed")
+                }
+            }
+            .fixedSize()
+            .help("Show or hide groups you already reviewed (tagged “\(settings.similarReviewTagName)”)")
+
             Button {
+                session.invalidateCache()
                 session.scanGeneration += 1
             } label: {
                 Label("Rescan", systemImage: "arrow.clockwise")
@@ -294,7 +312,7 @@ struct SimilarPhotosMacView: View {
     }
 
     private var scanKey: String {
-        let tagKey = "\(cullTags.markTagName)|\(cullTags.checkedTagNames.joined(separator: ","))|\(cullTags.offerCulled)"
+        let tagKey = "\(reviewTags.reviewTagName)|\(reviewTags.offerReviewed)"
         switch mode {
         case .similarShots:
             return "\(mode.rawValue)|\(session.scope.id)|\(session.maxGap)|\(session.strictness.rawValue)|\(tagKey)|\(session.scanGeneration)"
@@ -308,17 +326,22 @@ struct SimilarPhotosMacView: View {
         selectedGroupID = nil
         switch mode {
         case .similarShots:
-            await session.scanSimilarShots(in: session.scope, maxGap: session.maxGap,
-                                           strictness: session.strictness, tags: cullTags)
+            if session.canReclusterLocally(scope: session.scope, maxGap: session.maxGap, tags: reviewTags) {
+                session.reclusterLocally(strictness: session.strictness,
+                                         offerReviewed: reviewTags.offerReviewed)
+            } else {
+                await session.scanSimilarShots(in: session.scope, maxGap: session.maxGap,
+                                               strictness: session.strictness, tags: reviewTags)
+            }
         case .duplicates:
-            await session.loadDuplicates(tags: cullTags)
+            await session.loadDuplicates(tags: reviewTags)
         }
         if session.phase == .ready { session.lastScanKey = key }
     }
 
-    private var cullTags: CullTagSettings {
-        CullTagSettings(markTagName: settings.markTagName, checkedTagNames: settings.checkedTagNames,
-                        offerCulled: settings.reOfferChecked)
+    private var reviewTags: ToolReviewTagSettings {
+        ToolReviewTagSettings(reviewTagName: settings.similarReviewTagName,
+                              offerReviewed: settings.offerReviewedSimilar)
     }
 
     private func ensureSelection() {

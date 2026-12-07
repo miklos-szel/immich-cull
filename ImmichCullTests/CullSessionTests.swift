@@ -308,6 +308,42 @@ final class CullSessionTests: XCTestCase {
 
     // MARK: Helpers
 
+    func testSaveCurrentToArbitraryAlbumAndUndo() async throws {
+        server.addAssets(2)
+        server.addAlbum(id: "other-album", name: "Vacation", members: [])
+        let session = makeSession()
+        await session.start()
+        let first = try XCTUnwrap(session.current)
+
+        session.saveCurrent(toAlbum: "other-album")
+        XCTAssertEqual(session.savedToAlbumCount, 1)
+        try await waitUntil { self.server.members(of: "other-album").contains(first.id) }
+        XCTAssertTrue(server.isTagged(first.id, with: "culled"))
+
+        session.undo()
+        XCTAssertEqual(session.savedToAlbumCount, 0)
+        XCTAssertEqual(session.current?.id, first.id)
+        try await waitUntil { !self.server.members(of: "other-album").contains(first.id) }
+        XCTAssertFalse(server.isTagged(first.id, with: "culled"))
+        await session.close()
+    }
+
+    func testProgressiveStartupStreamsRemainingPagesWithoutDuplicates() async throws {
+        server.addAssets(600)
+        let session = makeSession()
+        await session.start()
+
+        // Active immediately after page 1 (250 items), before page 2/3 finish.
+        XCTAssertEqual(session.phase, .active)
+        XCTAssertGreaterThanOrEqual(session.queue.count, 250)
+
+        await session.waitForBackgroundLoad()
+        XCTAssertFalse(session.isLoadingMoreAssets)
+        XCTAssertEqual(session.queue.count, 600)
+        XCTAssertEqual(Set(session.queue.map(\.id)).count, 600)
+        await session.close()
+    }
+
     private func makeSession(stats: StatsStore? = nil,
                              configure: (SettingsStore) -> Void = { _ in }) -> CullSession {
         let settings = SettingsStore()

@@ -6,6 +6,7 @@ import SwiftUI
 /// live toggle button labels with a subtle action confirmation HUD.
 struct CullDeckMacView: View {
     let session: CullSession
+    var albums: [ImmichAlbum] = []
     var isPaused = false
 
     @Environment(SettingsStore.self) private var settings
@@ -14,6 +15,10 @@ struct CullDeckMacView: View {
     @FocusState private var focused: Bool
     @State private var showOverview = false
     @State private var showInfo = false
+    @State private var showAlbumPicker = false
+    @State private var showShortcuts = false
+    @State private var isComparing = false
+    @State private var isPlayingLivePhoto = false
     @State private var video = VideoPlaybackController()
     @State private var isZoomed = false
     @State private var panOffset: CGSize = .zero
@@ -22,9 +27,43 @@ struct CullDeckMacView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            card
+            if isComparing, let current = session.current, let peer = comparePeer, let client = settings.client {
+                CullCompareMacView(
+                    left: current,
+                    right: peer.asset,
+                    rightIsNext: peer.isNext,
+                    session: session,
+                    client: client,
+                    apiKey: settings.apiKey,
+                    isZoomed: $isZoomed,
+                    panOffset: $panOffset,
+                    dragDelta: $dragDelta,
+                    onPickLeft: pickCompareLeft,
+                    onPickRight: pickCompareRight,
+                    onToggleZoom: toggleZoom,
+                    onClose: { isComparing = false }
+                )
+            } else {
+                card
+            }
+            if settings.showFilmstrip, let client = settings.client {
+                Divider()
+                CullFilmstripMacView(session: session, client: client, apiKey: settings.apiKey)
+            }
+            progressStrip
             Divider()
             footer
+        }
+        .overlay {
+            if showShortcuts {
+                ZStack {
+                    Color.black.opacity(0.25)
+                        .ignoresSafeArea()
+                        .onTapGesture { showShortcuts = false }
+                    ShortcutCheatSheetMacView { showShortcuts = false }
+                }
+                .transition(.opacity)
+            }
         }
         .overlay(alignment: .top) {
             if let message = session.errorMessage {
@@ -59,22 +98,32 @@ struct CullDeckMacView: View {
             title: String(localized: "Move to Trash"),
             isEnabled: isEnabled(.trash),
             perform: { dispatch(.trash) }))
-        // Advancing off a video stops and releases it so it doesn't keep buffering.
+        // Advancing off a video/Live Photo stops and releases it so it doesn't keep buffering.
         .onChange(of: session.current?.id) { _, _ in
+            isPlayingLivePhoto = false
             if session.current?.type != .video {
                 video.stop()
             } else {
                 video.pause()
             }
             resetZoom()
+            if isComparing && comparePeer == nil {
+                isComparing = false
+            }
         }
         .onChange(of: isPaused) { _, paused in
-            if paused { video.pause() } else { focused = true }
+            if paused { video.pause(); isPlayingLivePhoto = false } else { focused = true }
         }
         .onChange(of: showOverview) { _, shown in
-            if shown { video.pause() } else { focused = true }
+            if shown { video.pause(); isPlayingLivePhoto = false } else { focused = true }
         }
         .onChange(of: showInfo) { _, shown in
+            if !shown { focused = true }
+        }
+        .onChange(of: showAlbumPicker) { _, shown in
+            if !shown { focused = true }
+        }
+        .onChange(of: showShortcuts) { _, shown in
             if !shown { focused = true }
         }
         .onDisappear { video.stop() }
@@ -82,6 +131,26 @@ struct CullDeckMacView: View {
             CullOverviewMacView(session: session) { showOverview = false }
                 .frame(minWidth: 700, minHeight: 520)
         }
+    }
+
+    private var comparePeer: (asset: ImmichAsset, isNext: Bool)? {
+        if let next = session.upNext, next.type == .image { return (next, true) }
+        if let prev = session.priorReviewedAsset, prev.type == .image { return (prev, false) }
+        return nil
+    }
+
+    private var progressStrip: some View {
+        let total = max(session.totalCount, 1)
+        let fraction = min(max(Double(session.reviewedCount) / Double(total), 0), 1)
+        return GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Color.secondary.opacity(0.15)
+                Color.accentColor
+                    .frame(width: geo.size.width * fraction)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: fraction)
+            }
+        }
+        .frame(height: 2)
     }
 
     // MARK: Card
@@ -99,16 +168,33 @@ struct CullDeckMacView: View {
                                          apiKey: settings.apiKey)
                             .padding(16)
                             .overlay(alignment: .topLeading) { stateBadges(for: current) }
+                    } else if isPlayingLivePhoto, let liveID = current.livePhotoVideoId {
+                        VideoCardMacView(controller: video,
+                                         url: client.videoPlaybackURL(assetID: liveID),
+                                         apiKey: settings.apiKey)
+                            .padding(16)
+                            .overlay(alignment: .topLeading) { stateBadges(for: current) }
+                            .overlay(alignment: .topTrailing) {
+                                Label("LIVE · Space to stop", systemImage: "livephoto.play")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(.thinMaterial, in: .capsule)
+                                    .padding(20)
+                            }
                     } else {
                         RemoteImageMacView(
-                            url: client.thumbnailURL(assetID: current.id),
+                            url: isZoomed ? client.originalURL(assetID: current.id)
+                                          : client.thumbnailURL(assetID: current.id),
                             apiKey: settings.apiKey,
                             contentMode: .fit,
+                            placeholderURL: isZoomed ? client.thumbnailURL(assetID: current.id)
+                                                     : client.thumbnailURL(assetID: current.id, size: "thumbnail"),
                             fallbackURL: client.originalURL(assetID: current.id),
                             onUnavailable: {
                                 Task { await session.verifyAndDropIfMissing(current) }
                             })
-                        .id(current.id)
+                        .id("\(current.id)|\(isZoomed)")
                         .scaleEffect(isZoomed ? 2.5 : 1)
                         .offset(clampedOffset(in: geo.size))
                         .padding(16)
@@ -118,9 +204,25 @@ struct CullDeckMacView: View {
                         .onTapGesture(count: 2) { toggleZoom() }
                         .onTapGesture(count: 1) { focused = true }
                         .overlay(alignment: .topLeading) { stateBadges(for: current) }
+                        .overlay(alignment: .topTrailing) {
+                            if current.isLivePhoto && !isZoomed {
+                                Button {
+                                    isPlayingLivePhoto = true
+                                } label: {
+                                    Label("LIVE", systemImage: "livephoto")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(.thinMaterial, in: .capsule)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(20)
+                                .help("Press Space or click to play Live Photo")
+                            }
+                        }
                         .overlay(alignment: .bottomTrailing) {
                             if isZoomed {
-                                Text("2.5× · Click Z or double-click to reset")
+                                Text("2.5× Full-Res · Z or double-click to reset")
                                     .font(.caption)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
@@ -217,14 +319,49 @@ struct CullDeckMacView: View {
                 Spacer()
                 HStack(spacing: 8) {
                     if let current = session.current, let client = settings.client {
+                        Button("Quick Album", systemImage: "folder.badge.plus") {
+                            showAlbumPicker.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Add to any album (⇧A)")
+                        .popover(isPresented: $showAlbumPicker, arrowEdge: .top) {
+                            QuickAlbumPickerMacView(
+                                albums: albums,
+                                recentAlbumIDs: settings.recentAlbumIDs,
+                                onSelect: { album in
+                                    showAlbumPicker = false
+                                    fileCurrent(to: album)
+                                },
+                                onDismiss: { showAlbumPicker = false }
+                            )
+                        }
                         if current.type == .image {
-                            Button(isZoomed ? "Reset Zoom" : "Zoom", systemImage: isZoomed ? "minus.magnifyingglass" : "plus.magnifyingglass") {
+                            Button(isComparing ? "Exit Compare" : "Compare",
+                                   systemImage: isComparing ? "rectangle.split.2x1.fill" : "rectangle.split.2x1") {
+                                toggleCompare()
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .disabled(!isComparing && comparePeer == nil)
+                            .help("Side-by-side compare with next shot (C)")
+
+                            Button(isZoomed ? "Reset Zoom" : "Zoom",
+                                   systemImage: isZoomed ? "minus.magnifyingglass" : "plus.magnifyingglass") {
                                 toggleZoom()
                             }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
-                            .help("Toggle Zoom (Z)")
+                            .help("Toggle 2.5× Full-Res Zoom (Z)")
                         }
+                        Button(settings.showFilmstrip ? "Hide Filmstrip" : "Show Filmstrip",
+                               systemImage: settings.showFilmstrip ? "film.fill" : "film") {
+                            settings.showFilmstrip.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Toggle Filmstrip (F)")
+
                         Button("Info", systemImage: "info.circle") {
                             showInfo.toggle()
                         }
@@ -235,6 +372,13 @@ struct CullDeckMacView: View {
                             AssetInfoMacView(asset: current, client: client)
                         }
                     }
+                    Button("Shortcuts", systemImage: "questionmark.circle") {
+                        showShortcuts.toggle()
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Keyboard Shortcuts (?)")
+
                     Button {
                         showOverview = true
                     } label: {
@@ -246,9 +390,13 @@ struct CullDeckMacView: View {
             .overlay {
                 // Overlaid so asymmetric left/right controls never shift the
                 // counter off-center relative to the action buttons above.
-                Text("\(min(session.reviewedCount + 1, session.totalCount)) of \(session.totalCount)")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    let suffix = session.isLoadingMoreAssets ? "+" : ""
+                    Text("\(min(session.reviewedCount + 1, session.totalCount)) of \(session.totalCount)\(suffix)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    miniSessionCounters
+                }
             }
         }
         .padding(12)
@@ -350,6 +498,59 @@ struct CullDeckMacView: View {
             : session.mediaFilter.label
     }
 
+    @ViewBuilder
+    private var miniSessionCounters: some View {
+        let c = session.counters
+        if c.trashed > 0 || c.favorited > 0 || c.savedToAlbum > 0 {
+            HStack(spacing: 8) {
+                if c.trashed > 0 {
+                    Label("\(c.trashed)", systemImage: "trash.fill")
+                        .foregroundStyle(.red)
+                }
+                if c.favorited > 0 {
+                    Label("\(c.favorited)", systemImage: "heart.fill")
+                        .foregroundStyle(.pink)
+                }
+                if c.savedToAlbum > 0 {
+                    Label("\(c.savedToAlbum)", systemImage: "rectangle.stack.fill")
+                        .foregroundStyle(.blue)
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .labelStyle(.titleAndIcon)
+        }
+    }
+
+    private func toggleCompare() {
+        if isComparing {
+            isComparing = false
+        } else if session.current?.type == .image, comparePeer != nil {
+            isPlayingLivePhoto = false
+            isComparing = true
+        }
+    }
+
+    private func pickCompareLeft() {
+        guard isComparing, let peer = comparePeer, peer.isNext else { return }
+        session.skipCurrent()
+        session.trashCurrent()
+        showHUD(String(localized: "Kept 1, Trashed 2"), icon: "checkmark.circle.fill", tint: .green)
+    }
+
+    private func pickCompareRight() {
+        guard isComparing, let peer = comparePeer, peer.isNext else { return }
+        session.trashCurrent()
+        session.skipCurrent()
+        showHUD(String(localized: "Kept 2, Trashed 1"), icon: "checkmark.circle.fill", tint: .green)
+    }
+
+    private func fileCurrent(to album: ImmichAlbum) {
+        session.saveCurrent(toAlbum: album.id)
+        settings.recordRecentAlbum(album.id)
+        showHUD(String(localized: "Added to \(album.displayName)"),
+                icon: "rectangle.stack.fill", tint: .blue)
+    }
+
     // MARK: Zoom
 
     private func toggleZoom() {
@@ -403,14 +604,40 @@ struct CullDeckMacView: View {
     // MARK: Dispatch
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        // A configured deck-action binding wins first — even a bare Space the
+        if showShortcuts {
+            if press.key == .escape || press.characters == "?" {
+                showShortcuts = false
+                return .handled
+            }
+            return .ignored
+        }
+        // Shift+A opens the Quick Album Picker to file into any album.
+        if press.modifiers == .shift, press.characters.lowercased() == "a", session.current != nil {
+            showAlbumPicker.toggle()
+            return .handled
+        }
+        if press.characters == "?" {
+            showShortcuts.toggle()
+            return .handled
+        }
+        // In 2-up compare mode, 1/2 quickly pick the winning shot & trash the other.
+        if isComparing, press.modifiers.isEmpty {
+            if press.characters == "1" { pickCompareLeft(); return .handled }
+            if press.characters == "2" { pickCompareRight(); return .handled }
+            if press.key == .escape { isComparing = false; return .handled }
+        }
+        // A configured deck-action binding wins next — even a bare Space the
         // user has bound to an action, which would otherwise be swallowed below.
         for action in MacAction.deckActions where settings.matches(press, action) {
+            if action == .saveToAlbum && !session.hasDestinationAlbum && !albums.isEmpty {
+                showAlbumPicker = true
+                return .handled
+            }
             guard isEnabled(action) else { return .handled }
             dispatch(action)
             return .handled
         }
-        // Unbound utility keys: Z toggles zoom, I toggles EXIF info.
+        // Unbound utility keys: Z zoom, I info, F filmstrip, C compare, Space video/Live Photo.
         if press.modifiers.isEmpty {
             let char = press.characters.lowercased()
             if char == "z", session.current?.type == .image {
@@ -421,12 +648,29 @@ struct CullDeckMacView: View {
                 showInfo.toggle()
                 return .handled
             }
-            // Otherwise bare Space plays/pauses the current video (its default), and
-            // is ignored on photos so it stays free for other uses.
-            if press.key == .space {
-                guard session.current?.type == .video else { return .ignored }
-                video.toggle()
+            if char == "f" {
+                settings.showFilmstrip.toggle()
                 return .handled
+            }
+            if char == "c" {
+                toggleCompare()
+                return .handled
+            }
+            if press.key == .space {
+                if session.current?.type == .video {
+                    video.toggle()
+                    return .handled
+                }
+                if session.current?.isLivePhoto == true {
+                    if isPlayingLivePhoto {
+                        video.stop()
+                        isPlayingLivePhoto = false
+                    } else {
+                        isPlayingLivePhoto = true
+                    }
+                    return .handled
+                }
+                return .ignored
             }
         }
         return .ignored
@@ -436,7 +680,7 @@ struct CullDeckMacView: View {
         switch action {
         case .undo: session.canUndo
         case .previousImage: session.canGoToPreviousImage
-        case .saveToAlbum: session.hasDestinationAlbum && session.current != nil
+        case .saveToAlbum: (session.hasDestinationAlbum || !albums.isEmpty) && session.current != nil
         case .trash, .nextImage, .favorite: session.current != nil
         default: true
         }
@@ -451,12 +695,14 @@ struct CullDeckMacView: View {
         case .nextImage:
             session.skipCurrent()
         case .saveToAlbum:
-            session.saveCurrentToAlbum()
-            if session.hasDestinationAlbum {
-                showHUD(stateBefore.isInDestinationAlbum ? String(localized: "Removed from Album") : String(localized: "Added to Album"),
-                        icon: stateBefore.isInDestinationAlbum ? "rectangle.stack.badge.minus" : "rectangle.stack.fill",
-                        tint: .blue)
+            if !session.hasDestinationAlbum {
+                if !albums.isEmpty { showAlbumPicker = true }
+                return
             }
+            session.saveCurrentToAlbum()
+            showHUD(stateBefore.isInDestinationAlbum ? String(localized: "Removed from Album") : String(localized: "Added to Album"),
+                    icon: stateBefore.isInDestinationAlbum ? "rectangle.stack.badge.minus" : "rectangle.stack.fill",
+                    tint: .blue)
         case .favorite:
             session.favoriteCurrent()
             showHUD(stateBefore.isFavorite ? String(localized: "Unfavorited") : String(localized: "Favorited"),

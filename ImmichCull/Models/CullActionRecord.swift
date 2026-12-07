@@ -15,4 +15,7 @@ struct CullActionRecord: Sendable {
     /// when a back-step re-showed the asset and it was swiped again. Undo puts
     /// it back, since that earlier action is still in effect on the server.
     var priorAction: CullActionKind?
+    /// Explicit album ID when filed via the Quick Album Picker (`⇧A`) instead of
+    /// the default destination album. `nil` means `session.destinationAlbumID`.
+    var targetAlbumID: String? = nil
 }

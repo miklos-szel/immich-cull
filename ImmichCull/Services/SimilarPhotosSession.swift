@@ -3,18 +3,16 @@ import Observation
 
 /// Finds groups of photos to choose between and holds the user's keep/trash
 /// marks for each. Scanning for similar shots fetches only metadata for the
-/// whole scope; Vision then runs on the thumbnails of photos that fall in a
-/// burst, which is usually a small fraction of the library.
+/// whole scope; Vision then runs on thumbnails of photos that fall in a burst,
+/// skipping bursts that have already been reviewed unless `offerReviewed` is on.
 ///
 /// Deciding a group only *marks* its rejects (`mark`); nothing reaches the
 /// server or the Photos library until `commitMarked` sends them all at once.
-/// Deleting from Photos asks the user to confirm every time it runs, so one
-/// deletion per group meant one confirmation per group.
 ///
-/// The photos a decision keeps are tagged culled right away (and untagged by
-/// `undoMark`), and a group whose photos are all culled isn't offered again —
-/// so a decided group doesn't come back on the next scan, the deck skips its
-/// keepers too, and "Offer already-culled photos" brings both back.
+/// Kept photos are tagged with the tool's dedicated review tag (default
+/// `similar-reviewed`) via a serial `tagging` chain so `undoMark`'s untag can't
+/// overtake it. A group whose remaining photos are all reviewed isn't offered
+/// again unless the user enables *Offer Already-Reviewed* in the toolbar.
 @MainActor
 @Observable
 final class SimilarPhotosSession {
@@ -36,6 +34,8 @@ final class SimilarPhotosSession {
     private(set) var groups: [SimilarGroup] = []
     /// How many photos the last scan looked at (0 for duplicates).
     private(set) var scannedCount = 0
+    /// How many groups were hidden because every remaining photo was already reviewed.
+    private(set) var hiddenReviewedGroupCount = 0
     /// Per group ID, the photos currently marked to keep.
     private(set) var keepIDs: [String: Set<String>] = [:]
     /// Per asset ID, the names of the albums it's in, once looked up. Absent
@@ -53,7 +53,7 @@ final class SimilarPhotosSession {
     var scope: AlbumSelection = .entireLibrary
     var maxGap: TimeInterval = 5
     var strictness: SimilarityStrictness = .normal
-    /// Bumped to rescan with unchanged settings.
+    /// Bumped to force a full rescan with unchanged settings.
     var scanGeneration = 0
     /// The settings the current results were found with.
     var lastScanKey: String?
@@ -70,19 +70,27 @@ final class SimilarPhotosSession {
     /// be unmarked, but its groups aren't put back into a list they're not from.
     private var listGeneration = 0
 
+    // In-memory burst & Vision analysis cache so changing `strictness` or
+    // toggling `offerReviewed` re-clusters instantaneously without redownloading.
+    private var burstCacheKey: String?
+    private var cachedBursts: [[ImmichAsset]] = []
+    private var analysisCache: [String: ImageAnalysis] = [:]
+    /// Raw duplicate groups from the last server fetch, for instant offerReviewed toggle.
+    private var rawDuplicates: [SimilarGroup]?
+
     private struct MarkBatch {
         let groups: [(group: SimilarGroup, index: Int, keep: Set<String>)]
         let assets: [ImmichAsset]
         let generation: Int
-        /// Keepers this batch tagged culled (not ones that already were).
+        /// Keepers this batch tagged as reviewed (not ones that already were).
         let tagged: [String]
     }
 
     /// The tag written to kept photos; set by each scan.
-    private var markTag: ImmichTag?
-    /// Photos carrying a culled tag, including ones tagged here.
-    private(set) var culledIDs: Set<String> = []
-    private var offerCulled = false
+    private var reviewTag: ImmichTag?
+    /// Photos carrying the tool's review tag, including ones tagged here.
+    private(set) var reviewedIDs: Set<String> = []
+    private var offerReviewed = false
     /// Tag writes and removals, run one after another so an undo's untag can't
     /// overtake the tag it reverses.
     private var tagging: Task<Void, Never>?
@@ -97,45 +105,87 @@ final class SimilarPhotosSession {
 
     // MARK: Scanning
 
+    /// Invalidates cached bursts & Vision analyses so the next scan fetches fresh data.
+    func invalidateCache() {
+        burstCacheKey = nil
+        cachedBursts = []
+        analysisCache = [:]
+        rawDuplicates = nil
+    }
+
+    /// Whether cached bursts + Vision analyses already cover `(scope, maxGap)`
+    /// and the current review tag for a strictness-only re-cluster without
+    /// hitting the server.
+    func canReclusterLocally(scope: AlbumSelection, maxGap: TimeInterval, tags: ToolReviewTagSettings) -> Bool {
+        let key = "\(scope.id)|\(maxGap)"
+        guard burstCacheKey == key, !cachedBursts.isEmpty else { return false }
+        let wantedTag = tags.reviewTagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTag = wantedTag.isEmpty ? "similar-reviewed" : wantedTag
+        guard reviewTag?.value == effectiveTag else { return false }
+        if tags.offerReviewed {
+            // Only instant if every burst photo was already analysed.
+            let needed = cachedBursts.flatMap { $0 }.map(\.id)
+            return needed.allSatisfy { analysisCache[$0] != nil }
+        }
+        return true
+    }
+
     func scanSimilarShots(in selection: AlbumSelection, maxGap: TimeInterval,
-                          strictness: SimilarityStrictness, tags: CullTagSettings) async {
-        phase = .loading
-        lastScanKey = nil
-        albumNames = [:]
-        albumIDs = [:]
-        inFlightAlbumIDs = []
-        publish([])
+                          strictness: SimilarityStrictness, tags: ToolReviewTagSettings,
+                          forceRefresh: Bool = false) async {
+        if forceRefresh { invalidateCache() }
+        let cacheKey = "\(selection.id)|\(maxGap)"
+        let reuseBursts = (burstCacheKey == cacheKey && !cachedBursts.isEmpty)
+
+        if !reuseBursts {
+            phase = .loading
+            lastScanKey = nil
+            albumNames = [:]
+            albumIDs = [:]
+            inFlightAlbumIDs = []
+            publish([])
+        }
+
         do {
-            try await loadCulled(tags)
-            let photos = try await client.fetchAssets(
-                albumIDs: selection.albumIDs, tagIDs: nil, order: "desc", limit: Self.maxAssets,
-                type: "IMAGE", isNotInAlbum: selection.isNotInAlbum ? true : nil,
-                visibility: "timeline", withExif: true
-            ) { $0.type == .image && !($0.isTrashed ?? false) }
-            try Task.checkCancellation()
-            scannedCount = photos.count
+            try await loadReviewed(tags)
 
-            let bursts = SimilarPhotoGrouper.bursts(photos, maxGap: maxGap)
-            let analyses = try await analyze(bursts.flatMap { $0 })
-            try Task.checkCancellation()
-            let scores = analyses.compactMapValues(\.score)
-
-            var result: [SimilarGroup] = []
-            for burst in bursts {
-                let parts = SimilarPhotoGrouper.split(burst, threshold: strictness.threshold) { a, b in
-                    guard let first = analyses[a.id], let second = analyses[b.id] else { return nil }
-                    return first.distance(to: second)
-                }
-                for members in parts {
-                    result.append(SimilarGroup(
-                        id: members.map(\.id).joined(separator: ","), assets: members,
-                        suggestedKeepIDs: SimilarPhotoGrouper.suggestedKeepers(in: members, scores: scores)))
-                }
+            let bursts: [[ImmichAsset]]
+            if reuseBursts {
+                bursts = cachedBursts
+            } else {
+                let photos = try await client.fetchAssets(
+                    albumIDs: selection.albumIDs, tagIDs: nil, order: "desc", limit: Self.maxAssets,
+                    type: "IMAGE", isNotInAlbum: selection.isNotInAlbum ? true : nil,
+                    visibility: "timeline", withExif: true
+                ) { $0.type == .image && !($0.isTrashed ?? false) }
+                try Task.checkCancellation()
+                scannedCount = photos.count
+                bursts = SimilarPhotoGrouper.bursts(photos, maxGap: maxGap)
+                cachedBursts = bursts
+                burstCacheKey = cacheKey
+                analysisCache = [:]
             }
-            let keyed = result.map { (group: $0, takenAt: $0.takenAt ?? .distantPast) }
-            let sorted = keyed.sorted { $0.takenAt > $1.takenAt }.map(\.group)
-            guard !Task.isCancelled else { return }
-            publish(sorted)
+
+            // Pre-skip bursts that are already completely reviewed/marked when
+            // `offerReviewed` is off, avoiding wasted thumbnail downloads & Vision work.
+            let markedIDs = Set(marked.map(\.id))
+            let burstsToAnalyze = bursts.filter { burst in
+                let remaining = burst.filter { !markedIDs.contains($0.id) }
+                guard remaining.count > 1 else { return false }
+                if !offerReviewed && remaining.allSatisfy({ reviewedIDs.contains($0.id) }) {
+                    return false
+                }
+                return true
+            }
+
+            let missing = burstsToAnalyze.flatMap { $0 }.filter { analysisCache[$0.id] == nil }
+            if !missing.isEmpty {
+                let fresh = try await analyze(missing)
+                try Task.checkCancellation()
+                for (id, analysis) in fresh { analysisCache[id] = analysis }
+            }
+
+            buildAndPublishGroups(from: bursts, strictness: strictness)
             phase = .ready
         } catch is CancellationError {
             // A newer scan replaced this one; it owns the phase now.
@@ -145,7 +195,44 @@ final class SimilarPhotosSession {
         }
     }
 
-    func loadDuplicates(tags: CullTagSettings) async {
+    /// Re-clusters already-analysed bursts for a new strictness or `offerReviewed`
+    /// setting without re-fetching metadata or re-running Vision.
+    func reclusterLocally(strictness: SimilarityStrictness, offerReviewed: Bool) {
+        self.offerReviewed = offerReviewed
+        guard !cachedBursts.isEmpty else { return }
+        buildAndPublishGroups(from: cachedBursts, strictness: strictness)
+        phase = .ready
+    }
+
+    private func buildAndPublishGroups(from bursts: [[ImmichAsset]], strictness: SimilarityStrictness) {
+        let qualities = analysisCache.mapValues(\.quality)
+        var result: [SimilarGroup] = []
+        var preSkippedReviewed = 0
+        let markedIDs = Set(marked.map(\.id))
+
+        for burst in bursts {
+            let remaining = burst.filter { !markedIDs.contains($0.id) }
+            guard remaining.count > 1 else { continue }
+            if !offerReviewed && remaining.allSatisfy({ reviewedIDs.contains($0.id) }) {
+                preSkippedReviewed += 1
+                continue
+            }
+            let parts = SimilarPhotoGrouper.cluster(burst, threshold: strictness.threshold) { a, b in
+                guard let first = analysisCache[a.id], let second = analysisCache[b.id] else { return nil }
+                return first.distance(to: second)
+            }
+            for members in parts {
+                result.append(SimilarGroup(
+                    id: members.map(\.id).joined(separator: ","), assets: members,
+                    suggestedKeepIDs: SimilarPhotoGrouper.suggestedKeepers(in: members, qualities: qualities)))
+            }
+        }
+        let keyed = result.map { (group: $0, takenAt: $0.takenAt ?? .distantPast) }
+        let sorted = keyed.sorted { $0.takenAt > $1.takenAt }.map(\.group)
+        publish(sorted, extraHiddenCount: preSkippedReviewed)
+    }
+
+    func loadDuplicates(tags: ToolReviewTagSettings) async {
         phase = .loading
         lastScanKey = nil
         albumNames = [:]
@@ -153,11 +240,13 @@ final class SimilarPhotosSession {
         inFlightAlbumIDs = []
         publish([])
         do {
-            try await loadCulled(tags)
+            try await loadReviewed(tags)
             let duplicates = try await client.duplicates()
             try Task.checkCancellation()
             scannedCount = 0
-            publish(duplicates.map(SimilarGroup.init(duplicate:)).filter { $0.assets.count > 1 })
+            let parsed = duplicates.map(SimilarGroup.init(duplicate:)).filter { $0.assets.count > 1 }
+            rawDuplicates = parsed
+            publish(parsed)
             let generation = listGeneration
             phase = .ready
             // Exact-duplicate cleanup compares album membership, so every copy
@@ -175,14 +264,15 @@ final class SimilarPhotosSession {
         }
     }
 
-    /// Which photos already count as culled, and the tag to write to keepers.
-    private func loadCulled(_ tags: CullTagSettings) async throws {
+    /// Which photos already count as reviewed for this tool, and the tag to write to keepers.
+    private func loadReviewed(_ tags: ToolReviewTagSettings) async throws {
         await tagging?.value   // a rescan must see the tags just written
-        offerCulled = tags.offerCulled
-        let tag = try await client.upsertTag(value: tags.markTagName)
-        markTag = tag
-        culledIDs = try await AssetStateSeeder.checkedIDs(client: client, tagValues: tags.checkedTagNames,
-                                                          alsoTagID: tag.id)
+        offerReviewed = tags.offerReviewed
+        let name = tags.reviewTagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = name.isEmpty ? "similar-reviewed" : name
+        let tag = try await client.upsertTag(value: effective)
+        reviewTag = tag
+        reviewedIDs = try await client.assetIDs(withAnyTagID: [tag.id])
     }
 
     /// Vision on each photo's thumbnail, a few at a time.
@@ -216,14 +306,18 @@ final class SimilarPhotosSession {
 
     /// Installs a new result list, minus photos already marked — they're
     /// still on the server, so a rescan finds them again — and minus groups
-    /// that are entirely culled, i.e. already decided, unless the user asked
-    /// for culled photos to be offered.
-    private func publish(_ result: [SimilarGroup]) {
+    /// that are entirely reviewed, i.e. already decided, unless the user enabled
+    /// *Offer Already-Reviewed*.
+    private func publish(_ result: [SimilarGroup], extraHiddenCount: Int = 0) {
         let markedIDs = Set(marked.map(\.id))
+        var hidden = extraHiddenCount
         let cleaned = result.compactMap { group -> SimilarGroup? in
             let remaining = group.assets.filter { !markedIDs.contains($0.id) }
             guard remaining.count > 1 else { return nil }
-            if !offerCulled, remaining.allSatisfy({ culledIDs.contains($0.id) }) { return nil }
+            if !offerReviewed, remaining.allSatisfy({ reviewedIDs.contains($0.id) }) {
+                hidden += 1
+                return nil
+            }
             if remaining.count == group.assets.count { return group }
             let remainingIDs = Set(remaining.map(\.id))
             let validSuggested = group.suggestedKeepIDs.intersection(remainingIDs)
@@ -231,6 +325,7 @@ final class SimilarPhotosSession {
             return SimilarGroup(id: group.id, assets: remaining, suggestedKeepIDs: suggested)
         }
         listGeneration += 1
+        hiddenReviewedGroupCount = hidden
         groups = cleaned
         keepIDs = Dictionary(uniqueKeysWithValues: cleaned.map { ($0.id, $0.suggestedKeepIDs) })
     }
@@ -357,7 +452,7 @@ final class SimilarPhotosSession {
     }
 
     /// Decides a group by keeping every photo in it: nothing is marked for
-    /// deletion, and all of them become culled.
+    /// deletion, and all of them are tagged as reviewed.
     func keepAll(of group: SimilarGroup) {
         keepIDs[group.id] = Set(group.assets.map(\.id))
         mark(group)
@@ -381,14 +476,15 @@ final class SimilarPhotosSession {
         for id in ids { keepIDs[id] = nil }
         marked += newlyMarked
 
-        // Everything the decision kept is culled from now on.
+        // Everything the decision kept is marked reviewed so it won't reappear
+        // in future scans (even when keeping multiple photos) unless enabled.
         let rejectIDs = Set(newlyMarked.map(\.id))
         var seenKeepers: Set<String> = []
         let keepers = entries.flatMap { $0.group.assets.map(\.id) }.filter {
             !rejectIDs.contains($0) && seenKeepers.insert($0).inserted
         }
-        let newlyTagged = keepers.filter { !culledIDs.contains($0) }
-        culledIDs.formUnion(newlyTagged)
+        let newlyTagged = keepers.filter { !reviewedIDs.contains($0) }
+        reviewedIDs.formUnion(newlyTagged)
         enqueueTagging(newlyTagged, add: true)
 
         markHistory.append(MarkBatch(groups: entries, assets: newlyMarked, generation: listGeneration,
@@ -404,8 +500,8 @@ final class SimilarPhotosSession {
         guard !isCommitting, let batch = markHistory.popLast() else { return nil }
         let ids = Set(batch.assets.map(\.id))
         marked.removeAll { ids.contains($0.id) }
-        // Only the tags this batch wrote: a keeper culled before stays culled.
-        culledIDs.subtract(batch.tagged)
+        // Only the tags this batch wrote: a keeper reviewed before stays reviewed.
+        reviewedIDs.subtract(batch.tagged)
         enqueueTagging(batch.tagged, add: false)
         guard batch.generation == listGeneration else { return nil }
         let sortedEntries = batch.groups.sorted(by: { $0.index < $1.index })
@@ -424,7 +520,7 @@ final class SimilarPhotosSession {
     }
 
     private func enqueueTagging(_ ids: [String], add: Bool) {
-        guard !ids.isEmpty, let tag = markTag else { return }
+        guard !ids.isEmpty, let tag = reviewTag else { return }
         let previous = tagging
         let client = self.client
         tagging = Task {
@@ -437,11 +533,11 @@ final class SimilarPhotosSession {
                 }
             } catch {
                 if add {
-                    culledIDs.subtract(ids)
-                    errorMessage = String(localized: "Couldn't mark the kept photos as culled: \(error.localizedDescription)")
+                    reviewedIDs.subtract(ids)
+                    errorMessage = String(localized: "Couldn't mark the kept photos as reviewed: \(error.localizedDescription)")
                 } else {
-                    culledIDs.formUnion(ids)
-                    errorMessage = String(localized: "Couldn't remove the culled tag from the kept photos: \(error.localizedDescription)")
+                    reviewedIDs.formUnion(ids)
+                    errorMessage = String(localized: "Couldn't remove the review tag from the kept photos: \(error.localizedDescription)")
                 }
             }
         }

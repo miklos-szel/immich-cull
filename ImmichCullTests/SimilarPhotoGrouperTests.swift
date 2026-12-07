@@ -1,14 +1,18 @@
 import XCTest
 
-/// The grouping rules behind "Similar Photos", with made-up times and
-/// distances so each rule can fail on its own.
+/// The grouping and keeper-ranking rules behind "Similar Photos", tested with
+/// deterministic synthetic times, distances, and quality metrics.
 final class SimilarPhotoGrouperTests: XCTestCase {
-    private func photo(_ id: String, at seconds: Int, favorite: Bool = false) -> ImmichAsset {
+    private func photo(_ id: String, at seconds: Int, favorite: Bool = false,
+                       width: Int? = nil, height: Int? = nil) -> ImmichAsset {
         let date = Date(timeIntervalSince1970: 1_750_000_000 + TimeInterval(seconds))
+        let exif = (width != nil || height != nil)
+            ? AssetExif(exifImageWidth: width, exifImageHeight: height)
+            : nil
         return ImmichAsset(id: id, type: .image, originalFileName: "\(id).jpg",
                            localDateTime: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(date),
                            isFavorite: favorite, isTrashed: false, originalMimeType: "image/jpeg",
-                           exifInfo: nil, tags: nil, livePhotoVideoId: nil, deviceAssetId: nil,
+                           exifInfo: exif, tags: nil, livePhotoVideoId: nil, deviceAssetId: nil,
                            deviceId: nil, fileCreatedAt: nil)
     }
 
@@ -24,34 +28,71 @@ final class SimilarPhotoGrouperTests: XCTestCase {
         XCTAssertEqual(ids(SimilarPhotoGrouper.bursts(photos, maxGap: 5)), [["a", "b"]])
     }
 
-    func testSplitBreaksWhereNeighboursLookDifferent() {
-        let burst = [photo("a", at: 0), photo("b", at: 1), photo("c", at: 2), photo("d", at: 3)]
-        // a≈b, b≠c, c≈d
-        let distances: [String: Float] = ["a-b": 0.3, "b-c": 1.0, "c-d": 0.4]
-        let groups = SimilarPhotoGrouper.split(burst, threshold: 0.7) { distances["\($0.id)-\($1.id)"] }
-        XCTAssertEqual(ids(groups), [["a", "b"], ["c", "d"]])
+    func testBurstsBoundTotalSpanToPreventLongChains() {
+        // Every consecutive pair is 10s apart (<= maxGap 15), but span cap is 25s.
+        let photos = [photo("a", at: 0), photo("b", at: 10), photo("c", at: 20),
+                      photo("d", at: 30), photo("e", at: 40)]
+        let groups = SimilarPhotoGrouper.bursts(photos, maxGap: 15, maxSpan: 25)
+        XCTAssertEqual(ids(groups), [["a", "b", "c"], ["d", "e"]])
     }
 
-    /// A photo that couldn't be analysed stays with its neighbours rather than
-    /// splitting a burst that is already close in time.
-    func testUnknownDistanceKeepsNeighboursTogether() {
+    func testClusterPreventsChainingDrift() {
+        // a≈b (0.5), b≈c (0.5), but a≠c (1.1): complete-linkage must NOT merge a and c.
         let burst = [photo("a", at: 0), photo("b", at: 1), photo("c", at: 2)]
-        let groups = SimilarPhotoGrouper.split(burst, threshold: 0.7) { _, _ in nil }
-        XCTAssertEqual(ids(groups), [["a", "b", "c"]])
+        let distances: [String: Float] = ["a-b": 0.5, "b-c": 0.5, "a-c": 1.1]
+        let groups = SimilarPhotoGrouper.cluster(burst, threshold: 0.7) {
+            distances["\($0.id)-\($1.id)"] ?? distances["\($1.id)-\($0.id)"]
+        }
+        XCTAssertEqual(ids(groups), [["a", "b"]])
     }
 
-    func testSplitDropsLoneShots() {
+    func testClusterCatchesInterleavedRetakes() {
+        // User takes a, turns away for x, then retakes a2 of the same scene.
+        let burst = [photo("a", at: 0), photo("x", at: 1), photo("a2", at: 2)]
+        let distances: [String: Float] = ["a-x": 1.1, "x-a2": 1.1, "a-a2": 0.35]
+        let groups = SimilarPhotoGrouper.cluster(burst, threshold: 0.7) {
+            distances["\($0.id)-\($1.id)"] ?? distances["\($1.id)-\($0.id)"]
+        }
+        XCTAssertEqual(ids(groups), [["a", "a2"]])
+    }
+
+    func testUnknownDistanceOnlyPairsVeryCloseShots() {
+        // Within 2s -> grouped; 10s apart with unknown distance -> not blindly merged.
+        let tight = [photo("a", at: 0), photo("b", at: 1)]
+        XCTAssertEqual(ids(SimilarPhotoGrouper.cluster(tight, threshold: 0.7) { _, _ in nil }), [["a", "b"]])
+
+        let wide = [photo("a", at: 0), photo("b", at: 10)]
+        XCTAssertTrue(SimilarPhotoGrouper.cluster(wide, threshold: 0.7) { _, _ in nil }.isEmpty)
+    }
+
+    func testClusterDropsLoneShots() {
         let burst = [photo("a", at: 0), photo("b", at: 1), photo("c", at: 2)]
-        let groups = SimilarPhotoGrouper.split(burst, threshold: 0.7) { _, _ in 1.0 }
+        let groups = SimilarPhotoGrouper.cluster(burst, threshold: 0.7) { _, _ in 1.0 }
         XCTAssertTrue(groups.isEmpty)
     }
 
-    func testSuggestionPrefersFavouritesThenScoreThenFirst() {
-        let a = photo("a", at: 0), b = photo("b", at: 1, favorite: true), c = photo("c", at: 2)
-        XCTAssertEqual(SimilarPhotoGrouper.suggestedKeepers(in: [a, b, c], scores: ["c": 0.9]), ["b"])
-        let plain = [a, c]
-        XCTAssertEqual(SimilarPhotoGrouper.suggestedKeepers(in: plain, scores: ["a": -0.2, "c": 0.4]), ["c"])
-        XCTAssertEqual(SimilarPhotoGrouper.suggestedKeepers(in: plain, scores: [:]), ["a"])
+    func testSuggestionPrefersFavouritesThenCompositeQualityThenResolution() {
+        let a = photo("a", at: 0, width: 1000, height: 1000)
+        let b = photo("b", at: 1, favorite: true, width: 1000, height: 1000)
+        let c = photo("c", at: 2, width: 4000, height: 3000)
+
+        let sharpGood = PhotoQualityMetrics(
+            peakSharpness: 320, meanSharpness: 180, darkFraction: 0.05, brightFraction: 0.05,
+            lumaStdDev: 45, aestheticsScore: 0.4, isUtility: false, faceQuality: 0.8,
+            pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
+        )
+        let blurryUtility = PhotoQualityMetrics(
+            peakSharpness: 25, meanSharpness: 15, darkFraction: 0.05, brightFraction: 0.05,
+            lumaStdDev: 30, aestheticsScore: 0.4, isUtility: true, faceQuality: 0.2,
+            pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
+        )
+
+        // Favorites always win.
+        XCTAssertEqual(SimilarPhotoGrouper.suggestedKeepers(in: [a, b, c], qualities: ["c": sharpGood]), ["b"])
+        // Without favorites, sharp non-utility with better face quality beats blurry utility.
+        XCTAssertEqual(SimilarPhotoGrouper.suggestedKeepers(in: [a, c], qualities: ["a": blurryUtility, "c": sharpGood]), ["c"])
+        // Without metrics, higher resolution beats lower resolution.
+        XCTAssertEqual(SimilarPhotoGrouper.suggestedKeepers(in: [a, c], qualities: [:]), ["c"])
     }
 
     /// A group is never preselected for the trash in full.

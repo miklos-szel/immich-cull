@@ -15,6 +15,12 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.3.0", date: "2026-12-07", changes: [
+            "New Bad Photos tool (sidebar Tools): scans for blurry shots (3×3 tile sharpness so shallow-DOF portraits aren't falsely flagged), low-resolution files, poor Vision quality/utility shots, severe dark/blown/flat exposure defects, and unreadable media errors — with reason badges, filter chips, sensitivity presets, Space-bar full-size metrics inspector, and batch Mark / Keep / Undo / Delete All.",
+            "Dedicated per-tool review tracking: Similar Photos & Duplicates (similar-reviewed) and Bad Photos (bad-reviewed) now have their own configurable tags in Settings → Tags and independent “Offer Already-Reviewed” toolbar toggles, so reviewed groups and kept photos stay hidden without coupling to the culling deck.",
+            "Upgraded Similar Photos algorithm: complete-linkage pairwise clustering prevents chaining drift and catches interleaved retakes, adds 5 min and 30 min time windows, caches Vision analysis for instant strictness switching, skips reviewed bursts before Vision runs, and ranks suggested keepers using sharpness, face capture quality, Vision aesthetics, and resolution.",
+            "Culling deck upgrades: instant progressive startup (shows photo #1 immediately while streaming the rest), deeper prefetching, full-resolution 2.5× zoom, toggleable filmstrip scrubber (F), 2-up compare mode (C) with synchronized zoom and 1/2 pick shortcuts, searchable Quick Album Picker (⇧A) to file into any album, Live Photo playback (Space), live progress strip & mini counters, and a ? shortcut cheat sheet.",
+        ]),
         ReleaseNote(version: "1.2.1", date: "2026-12-07", changes: [
             "Fixed the macOS library grid stopping at 500 items instead of loading further pages as you scroll.",
             "Fixed the macOS app becoming unresponsive while scrolling large libraries by replacing per-cell geometry tracking and per-tile spinners with lightweight layout math and offscreen thumbnail release.",

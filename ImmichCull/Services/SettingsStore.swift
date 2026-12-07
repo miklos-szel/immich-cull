@@ -30,6 +30,12 @@ final class SettingsStore {
         static let thumbnailSize = "thumbnailSize"
         static let similarPreviewSize = "similarPreviewSize"
         static let keyBindings = "keyBindings"
+        static let similarReviewTagName = "similarReviewTagName"
+        static let badReviewTagName = "badReviewTagName"
+        static let offerReviewedSimilar = "offerReviewedSimilar"
+        static let offerReviewedBad = "offerReviewedBad"
+        static let showFilmstrip = "showFilmstrip"
+        static let recentAlbumIDs = "recentAlbumIDs"
     }
 
     @ObservationIgnored private var cachedClient: (url: URL, apiKey: String, client: ImmichClient)?
@@ -129,6 +135,46 @@ final class SettingsStore {
         didSet { UserDefaults.standard.set(similarPreviewSize, forKey: Keys.similarPreviewSize) }
     }
 
+    /// Tag written to kept photos in Similar Photos / Duplicates so reviewed
+    /// groups aren't offered again unless `offerReviewedSimilar` is enabled.
+    var similarReviewTagName: String {
+        didSet { UserDefaults.standard.set(similarReviewTagName, forKey: Keys.similarReviewTagName) }
+    }
+
+    /// Tag written to kept photos in Bad Photos so reviewed items aren't
+    /// offered again unless `offerReviewedBad` is enabled.
+    var badReviewTagName: String {
+        didSet { UserDefaults.standard.set(badReviewTagName, forKey: Keys.badReviewTagName) }
+    }
+
+    /// Per-tool filter: show already-reviewed groups in Similar Photos / Duplicates.
+    var offerReviewedSimilar: Bool {
+        didSet { UserDefaults.standard.set(offerReviewedSimilar, forKey: Keys.offerReviewedSimilar) }
+    }
+
+    /// Per-tool filter: show already-reviewed photos in Bad Photos.
+    var offerReviewedBad: Bool {
+        didSet { UserDefaults.standard.set(offerReviewedBad, forKey: Keys.offerReviewedBad) }
+    }
+
+    /// macOS deck: show the horizontal filmstrip scrubber above the footer (`F`).
+    var showFilmstrip: Bool {
+        didSet { UserDefaults.standard.set(showFilmstrip, forKey: Keys.showFilmstrip) }
+    }
+
+    /// Recently used album IDs for the deck's Quick Album Picker (most recent first).
+    var recentAlbumIDs: [String] {
+        didSet { UserDefaults.standard.set(recentAlbumIDs, forKey: Keys.recentAlbumIDs) }
+    }
+
+    func recordRecentAlbum(_ albumID: String) {
+        guard !albumID.isEmpty else { return }
+        var updated = recentAlbumIDs.filter { $0 != albumID }
+        updated.insert(albumID, at: 0)
+        if updated.count > 5 { updated = Array(updated.prefix(5)) }
+        recentAlbumIDs = updated
+    }
+
     /// macOS keyboard bindings, keyed by action id (see the mac target's
     /// `MacAction`). Persisted as JSON. Empty means "use the built-in defaults",
     /// which the macOS target fills in on launch.
@@ -148,6 +194,9 @@ final class SettingsStore {
             Keys.includeVideos: true,
             Keys.thumbnailSize: 140.0,
             Keys.similarPreviewSize: 260.0,
+            Keys.similarReviewTagName: "similar-reviewed",
+            Keys.badReviewTagName: "bad-reviewed",
+            Keys.showFilmstrip: true,
         ])
 
         // UI tests pass this flag to start from a clean slate.
@@ -177,6 +226,14 @@ final class SettingsStore {
         swipeRightAction = SwipeAction(rawValue: defaults.string(forKey: Keys.swipeRight) ?? "") ?? .previousImage
         thumbnailSize = defaults.double(forKey: Keys.thumbnailSize)
         similarPreviewSize = defaults.double(forKey: Keys.similarPreviewSize)
+        let storedSimilarTag = defaults.string(forKey: Keys.similarReviewTagName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        similarReviewTagName = storedSimilarTag.isEmpty ? "similar-reviewed" : storedSimilarTag
+        let storedBadTag = defaults.string(forKey: Keys.badReviewTagName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        badReviewTagName = storedBadTag.isEmpty ? "bad-reviewed" : storedBadTag
+        offerReviewedSimilar = defaults.bool(forKey: Keys.offerReviewedSimilar)
+        offerReviewedBad = defaults.bool(forKey: Keys.offerReviewedBad)
+        showFilmstrip = defaults.bool(forKey: Keys.showFilmstrip)
+        recentAlbumIDs = defaults.stringArray(forKey: Keys.recentAlbumIDs) ?? []
         if let data = defaults.data(forKey: Keys.keyBindings),
            let decoded = try? JSONDecoder().decode([String: CullShortcut].self, from: data) {
             keyBindings = decoded

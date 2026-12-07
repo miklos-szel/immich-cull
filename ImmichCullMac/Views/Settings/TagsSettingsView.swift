@@ -50,8 +50,21 @@ struct TagsSettingsView: View {
 
             Section("Mark culled photos with") {
                 Picker("Tag", selection: $settings.markTagName) {
-                    ForEach(markOptions, id: \.self) { Text($0).tag($0) }
+                    ForEach(markOptions(including: settings.markTagName), id: \.self) { Text($0).tag($0) }
                 }
+            }
+
+            Section {
+                Picker("Similar Photos & Duplicates", selection: $settings.similarReviewTagName) {
+                    ForEach(markOptions(including: settings.similarReviewTagName), id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Bad Photos", selection: $settings.badReviewTagName) {
+                    ForEach(markOptions(including: settings.badReviewTagName), id: \.self) { Text($0).tag($0) }
+                }
+            } header: {
+                Text("Tool review tags")
+            } footer: {
+                Text("Keeping photos in Similar Photos, Duplicates, or Bad Photos applies that tool's tag so they aren't offered again unless you enable Offer Already-Reviewed in its toolbar.")
             }
         }
         .formStyle(.grouped)
@@ -67,10 +80,10 @@ struct TagsSettingsView: View {
         return (server + orphans).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    private var markOptions: [String] {
+    private func markOptions(including current: String) -> [String] {
         var names = tags.map(\.value)
-        if !settings.markTagName.isEmpty && !names.contains(settings.markTagName) {
-            names.insert(settings.markTagName, at: 0)
+        if !current.isEmpty && !names.contains(current) {
+            names.insert(current, at: 0)
         }
         return names
     }
