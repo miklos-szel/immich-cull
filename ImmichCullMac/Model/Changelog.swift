@@ -15,6 +15,9 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.4.0", date: "2026-12-07", changes: [
+            "New Pro Slide app icon across iOS and macOS (with an Apple HIG squircle icon on macOS and updated in-app logo on iOS).",
+        ]),
         ReleaseNote(version: "1.3.0", date: "2026-12-07", changes: [
             "New Bad Photos tool (sidebar Tools): scans for blurry shots (3×3 tile sharpness so shallow-DOF portraits aren't falsely flagged), low-resolution files, poor Vision quality/utility shots, severe dark/blown/flat exposure defects, and unreadable media errors — with reason badges, filter chips, sensitivity presets, Space-bar full-size metrics inspector, and batch Mark / Keep / Undo / Delete All.",
             "Dedicated per-tool review tracking: Similar Photos & Duplicates (similar-reviewed) and Bad Photos (bad-reviewed) now have their own configurable tags in Settings → Tags and independent “Offer Already-Reviewed” toolbar toggles, so reviewed groups and kept photos stay hidden without coupling to the culling deck.",
