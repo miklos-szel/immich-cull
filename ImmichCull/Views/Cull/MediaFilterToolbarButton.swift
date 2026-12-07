@@ -9,12 +9,14 @@ import SwiftUI
 /// supplies the starting values.
 struct MediaFilterToolbarButton: View {
     let filter: MediaTypeFilter
-    let select: (MediaTypeFilter) -> Void
+    let select: @MainActor (MediaTypeFilter) -> Void
     /// Nil hides the toggle.
     var offersCulled: Bool?
-    var setOffersCulled: (Bool) -> Void = { _ in }
+    var setOffersCulled: @MainActor (Bool) -> Void = { _ in }
     /// While the culled photos are being fetched the toggle can't be flipped back.
     var isUpdatingCulled = false
+    /// Optional grid-only filter hiding already-culled thumbnails.
+    var hideCulledInGrid: Binding<Bool>?
 
     var body: some View {
         Menu {
@@ -24,6 +26,13 @@ struct MediaFilterToolbarButton: View {
                 }
             }
             .pickerStyle(.inline)
+            if let hideCulledInGrid {
+                Section("Grid") {
+                    Toggle(isOn: hideCulledInGrid) {
+                        Label("Hide Already-Culled", systemImage: "eye.slash")
+                    }
+                }
+            }
             if let offersCulled {
                 Section("Already culled") {
                     Toggle(isOn: Binding(get: { offersCulled }, set: setOffersCulled)) {
@@ -35,13 +44,18 @@ struct MediaFilterToolbarButton: View {
             }
         } label: {
             Image(systemName: filter.systemImage)
-                // Visible without opening the menu: the run is re-offering
-                // photos you've culled before.
+                // Visible without opening the menu: active culled filter/offer state.
                 .overlay(alignment: .bottomTrailing) {
-                    if offersCulled == true {
+                    if hideCulledInGrid?.wrappedValue == true {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.caption2)
+                            .scaleEffect(0.75)
+                            .offset(x: 4, y: 3)
+                    } else if offersCulled == true {
                         Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 9))
-                            .offset(x: 5, y: 4)
+                            .font(.caption2)
+                            .scaleEffect(0.75)
+                            .offset(x: 4, y: 3)
                     }
                 }
         }

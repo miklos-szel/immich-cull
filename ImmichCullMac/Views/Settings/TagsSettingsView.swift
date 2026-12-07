@@ -3,8 +3,7 @@ import SwiftUI
 struct TagsSettingsView: View {
     @Environment(SettingsStore.self) private var settings
     @State private var tags: [ImmichTag] = []
-    /// Orphans are only knowable once the server has answered; before that (or
-    /// after a failed load) every selected tag would look deleted.
+    @State private var isLoadingTags = true
     @State private var didLoadTags = false
 
     var body: some View {
@@ -17,8 +16,17 @@ struct TagsSettingsView: View {
             }
 
             Section("Treat these tags as already culled") {
-                if !didLoadTags {
-                    Text("Couldn't load tags from the server.").foregroundStyle(.secondary)
+                if isLoadingTags {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading tags…").foregroundStyle(.secondary)
+                    }
+                } else if !didLoadTags {
+                    HStack {
+                        Text("Couldn't load tags from the server.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Retry") { Task { await loadTags() } }
+                    }
                 } else if tagNames.isEmpty {
                     Text("No tags on this server yet.").foregroundStyle(.secondary)
                 }
@@ -31,10 +39,12 @@ struct TagsSettingsView: View {
                             Spacer()
                             Image(systemName: settings.checkedTagNames.contains(name) ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(settings.checkedTagNames.contains(name) ? .green : .secondary)
+                                .accessibilityHidden(true)
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(settings.checkedTagNames.contains(name) ? .isSelected : [])
                 }
             }
 
@@ -45,7 +55,6 @@ struct TagsSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding()
         .task { await loadTags() }
     }
 
@@ -75,8 +84,10 @@ struct TagsSettingsView: View {
     }
 
     private func loadTags() async {
-        guard let client = settings.client else { return }
-        guard let loaded = try? await client.tags() else { return }
+        isLoadingTags = true
+        defer { isLoadingTags = false }
+        guard let client = settings.client else { didLoadTags = false; return }
+        guard let loaded = try? await client.tags() else { didLoadTags = false; return }
         tags = loaded
         didLoadTags = true
     }

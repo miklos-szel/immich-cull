@@ -29,7 +29,7 @@ final class ServerDiscovery {
                 if let found {
                     servers.append(found)
                 }
-                if let host = iterator.next() {
+                if !Task.isCancelled, let host = iterator.next() {
                     group.addTask { await Self.probe(host: host) }
                 }
             }

@@ -6,27 +6,44 @@ struct CullSummaryMacView: View {
     let session: CullSession
     let onDone: () -> Void
 
+    @Environment(SettingsStore.self) private var settings
+
     var body: some View {
+        let counters = session.counters
         VStack(spacing: 20) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 52))
                 .foregroundStyle(.green)
+                .accessibilityHidden(true)
             Text("All done")
                 .font(.title.bold())
-            Text("You reviewed \(session.reviewedCount) \(session.reviewedCount == 1 ? "item" : "items").")
-                .foregroundStyle(.secondary)
+            if session.reviewedCount == 0 {
+                Text("Nothing left to review here. Everything has already been checked.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("You reviewed ^[\(session.reviewedCount) item](inflect: true).")
+                    .foregroundStyle(.secondary)
 
-            HStack(spacing: 28) {
-                stat("Trashed", session.trashedCount, "trash", .red)
-                stat("Skipped", session.skippedCount, "chevron.forward", .gray)
-                stat("To Album", session.savedToAlbumCount, "rectangle.stack.badge.plus", .blue)
-                stat("Favorited", session.favoritedCount, "heart.fill", .pink)
+                HStack(spacing: 28) {
+                    stat("Trashed", counters.trashed, "trash.fill", .red)
+                    stat("Skipped", counters.skipped, "chevron.forward.circle.fill", .gray)
+                    stat("To Album", counters.savedToAlbum, "rectangle.stack.badge.plus", .blue)
+                    stat("Favorited", counters.favorited, "heart.fill", .pink)
+                }
+                .padding(.vertical, 8)
             }
-            .padding(.vertical, 8)
 
-            Button("Done", action: onDone)
-                .keyboardShortcut(.defaultAction)
-                .controlSize(.large)
+            HStack(spacing: 12) {
+                if session.canUndo {
+                    Button("Undo Last", systemImage: "arrow.uturn.backward", action: session.undo)
+                        .keyboardShortcut(settings.shortcut(for: .undo))
+                        .controlSize(.large)
+                }
+                Button("Done", action: onDone)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .controlSize(.large)
+            }
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

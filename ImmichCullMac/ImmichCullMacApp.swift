@@ -20,6 +20,7 @@ struct ImmichCullMacApp: App {
             SettingsWindow()
                 .environment(settings)
                 .environment(stats)
+                .preferredColorScheme(settings.appearance.colorScheme)
                 .frame(width: 640, height: 500)
         }
     }

@@ -47,6 +47,7 @@ struct AboutView: View {
                 .scaledToFit()
                 .frame(width: 64, height: 64)
                 .clipShape(.rect(cornerRadius: 14))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("immich-cull")
                     .font(.title2.bold())
@@ -127,8 +128,20 @@ struct AboutView: View {
     }
 
     private static let releases: [Release] = [
+        Release(version: "1.1.2", notes: [
+            "Pinch-to-zoom and double-tap zoom in the culling deck.",
+            "Photo info inspector (dimensions, file size, camera/EXIF, and albums).",
+            "Video mute/unmute, pause, and playback progress controls; muted videos no longer pause background music.",
+            "Search albums on Home, filter out already-culled items in grids, and file selections into albums.",
+        ]),
+        Release(version: "1.1", notes: [
+            "Toggle “Offer Already-Culled Photos” directly from the deck and grid filter menus.",
+            "Libraries over 5,000 items no longer stall once the first 5,000 are culled.",
+            "Nested tag support (e.g. Trips/culled) and safer local Photos matching.",
+            "Restoring a Live Photo from the trash restores its motion part too.",
+        ]),
         Release(version: "1.0", notes: [
-            "Browse any album, the entire roll, or photos in no album as one continuous grid.",
+            "Browse any album, the entire library, or photos in no album as one continuous grid.",
             "Press-and-drag multi-select with edge auto-scroll; move selections to the Immich trash.",
             "Swipe deck to review one photo at a time — trash, keep, favourite, add to album.",
             "Video and Live Photo markers; Live Photos play on tap.",

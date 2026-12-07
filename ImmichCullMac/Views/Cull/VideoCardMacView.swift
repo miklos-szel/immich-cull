@@ -19,16 +19,30 @@ final class VideoPlaybackController {
         player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
     }
 
-    /// Space toggles play/pause.
+    /// Space toggles play/pause. If playback reached the end, rewinds to start.
     func toggle() {
         if player.timeControlStatus == .playing {
             player.pause()
         } else {
+            if let item = player.currentItem,
+               item.duration.isNumeric,
+               item.duration > .zero,
+               item.currentTime() >= item.duration - CMTime(seconds: 0.05, preferredTimescale: 600) {
+                player.seek(to: .zero)
+            }
             player.play()
         }
     }
 
     func pause() { player.pause() }
+
+    /// Releases the current player item so leaving a video stops buffering and
+    /// frees decoded frames immediately.
+    func stop() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        currentURL = nil
+    }
 }
 
 /// Plays an Immich video, sending the `x-api-key` header AVPlayer needs (the

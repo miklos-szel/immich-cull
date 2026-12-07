@@ -8,6 +8,8 @@ import SwiftUI
 /// the toolbar "Cull") opens the per-image culler.
 struct AlbumStreamView: View {
     let selection: AlbumSelection
+    /// Albums available for quick "Add to Album" filing.
+    var albums: [ImmichAlbum] = []
     /// Hands the cull request up to Home, which dismisses this grid and presents
     /// the deck — rather than stacking the deck on top of the grid, which leaves
     /// the grid's toolbar (Select All, etc.) colliding with the deck's.
@@ -25,26 +27,38 @@ struct AlbumStreamView: View {
 
     /// Both media types are held so switching the filter is a local operation.
     @State private var allAssets: [ImmichAsset] = []
+    /// Cached filtered slice + ID list so drag-selection updates don't refilter
+    /// 5,000 items or allocate 5,000-element arrays on every painted cell.
+    @State private var visibleAssets: [ImmichAsset] = []
+    @State private var visibleAssetIDs: [String] = []
     /// Favourite / culled state per asset, for the badges.
     @State private var states: [String: AssetCullState] = [:]
     @State private var filter: MediaTypeFilter = .all
+    @State private var hideCulled = false
     @State private var didSetInitialFilter = false
     @State private var isLoading = true
     @State private var loadError: String?
+    @State private var loadToken = 0
     @State private var selectedIDs: Set<String> = []
     @State private var isConfirmingTrash = false
+    @State private var trashTargetIDs: Set<String> = []
+    @State private var isWorking = false
+    @State private var isSearchingPhotoLibrary = false
     @State private var actionError: String?
     @State private var isShowingActionError = false
-
-    private var assets: [ImmichAsset] {
-        allAssets.filter { filter.includes($0.type) }
-    }
+    @State private var toastMessage: String?
 
     private var allSelected: Bool {
-        !assets.isEmpty && selectedIDs.count == assets.count
+        !visibleAssets.isEmpty && selectedIDs.count == visibleAssets.count
+    }
+
+    private var addableAlbums: [ImmichAlbum] {
+        let current = Set(selection.albumIDs ?? [])
+        return albums.filter { !current.contains($0.id) }
     }
 
     var body: some View {
+        let client = settings.client
         NavigationStack {
             Group {
                 if isLoading {
@@ -57,13 +71,13 @@ struct AlbumStreamView: View {
                     } actions: {
                         Button("Retry", action: retry)
                     }
-                } else if assets.isEmpty {
+                } else if visibleAssets.isEmpty {
                     ContentUnavailableView {
-                        Label("Nothing here", systemImage: "photo.on.rectangle")
+                        Label("Nothing here", systemImage: filter.systemImage)
                     } description: {
-                        Text("No \(filter.label.lowercased()) here.")
+                        Text(emptyDescription)
                     }
-                } else if let client = settings.client {
+                } else if let client {
                     grid(client: client)
                 }
             }
@@ -79,61 +93,100 @@ struct AlbumStreamView: View {
                     }
                     .accessibilityLabel("Close grid")
                     .accessibilityIdentifier("albumStreamDone")
+                    .disabled(isWorking)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     // Select exactly one photo to start there; otherwise start
                     // from the first.
-                    Button("Cull", systemImage: "rectangle.stack") {
+                    Button("Cull", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") {
                         startCulling(from: selectedIDs.count == 1 ? selectedIDs.first : nil)
                     }
                     .accessibilityIdentifier("albumStreamCull")
-                    .disabled(assets.isEmpty)
+                    .disabled(visibleAssets.isEmpty || isWorking)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    // The grid always shows everything (culled photos carry a
-                    // badge); the toggle decides what a deck started here offers.
+                    // The grid shows everything unless "Hide Already-Culled" is
+                    // on; "Offer Already-Culled Photos" decides what a deck
+                    // started here offers.
                     MediaFilterToolbarButton(
                         filter: filter,
                         select: { filter = $0 },
                         offersCulled: settings.reOfferChecked,
-                        setOffersCulled: { settings.reOfferChecked = $0 }
+                        setOffersCulled: { settings.reOfferChecked = $0 },
+                        hideCulledInGrid: $hideCulled
                     )
+                    .disabled(isWorking)
                 }
-                if !assets.isEmpty {
+                if !visibleAssets.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(allSelected ? "Deselect All" : "Select All", action: toggleSelectAll)
+                            .disabled(isWorking)
                     }
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if !selectedIDs.isEmpty {
-                    trashButton
+                if !selectedIDs.isEmpty || isSearchingPhotoLibrary {
+                    bottomBar
                 }
             }
-            .alert("Couldn't move to trash", isPresented: $isShowingActionError) {
+            .overlay(alignment: .top) {
+                if let toastMessage {
+                    Text(toastMessage)
+                        .font(.subheadline)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.thinMaterial, in: .capsule)
+                        .shadow(radius: 4)
+                        .padding(.top, 8)
+                        .task(id: toastMessage) {
+                            try? await Task.sleep(for: .seconds(2))
+                            guard !Task.isCancelled else { return }
+                            withAnimation { self.toastMessage = nil }
+                        }
+                }
+            }
+            .alert("Something went wrong", isPresented: $isShowingActionError) {
             } message: {
                 Text(actionError ?? "")
             }
+            .confirmationDialog(
+                trashDialogTitle,
+                isPresented: $isConfirmingTrash,
+                titleVisibility: .visible
+            ) {
+                Button("Move to Trash", role: .destructive, action: trashTargets)
+            }
+            .interactiveDismissDisabled(isWorking)
             // Drop any now-hidden assets from the selection so they can't inflate
             // the count, force `allSelected`, or get trashed after a filter switch.
-            .onChange(of: filter) { selectedIDs.formIntersection(assets.map(\.id)) }
-            .task { await load() }
+            .onChange(of: filter) { recomputeVisibleAssets() }
+            .onChange(of: hideCulled) { recomputeVisibleAssets() }
+            .task(id: loadToken) { await load() }
         }
+    }
+
+    private var emptyDescription: String {
+        if hideCulled && !allAssets.isEmpty {
+            return String(localized: "Everything matching this filter is already culled.")
+        }
+        return String(localized: "No \(filter.label.lowercased()) here.")
     }
 
     private func grid(client: ImmichClient) -> some View {
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-                ForEach(assets) { asset in
+                ForEach(visibleAssets) { asset in
                     CleanupGridCellView(
                         asset: asset,
                         isSelected: selectedIDs.contains(asset.id),
                         caption: nil,
                         state: states[asset.id] ?? AssetCullState(),
+                        selectionTint: .accentColor,
                         client: client,
                         toggle: { toggle(asset) }
                     )
                     .dragSelectCell(id: asset.id)
+                    .contextMenu { cellContextMenu(for: asset) }
                 }
             }
             .padding(.horizontal, 4)
@@ -145,38 +198,89 @@ struct AlbumStreamView: View {
             }
         }
         .dragSelection(
-            ids: assets.map(\.id),
+            ids: visibleAssetIDs,
+            isEnabled: !isWorking,
             autoScroll: true,
             isSelected: { selectedIDs.contains($0) },
             onPaint: setSelected
         )
     }
 
-    private var trashButton: some View {
-        Button(role: .destructive, action: confirmTrash) {
-            Label("Move \(selectedIDs.count) to Trash", systemImage: "trash")
-                .frame(maxWidth: .infinity)
+    @ViewBuilder
+    private func cellContextMenu(for asset: ImmichAsset) -> some View {
+        let targets = selectedIDs.contains(asset.id) ? selectedIDs : [asset.id]
+        Button("Cull from Here", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") {
+            startCulling(from: asset.id)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
+        let isFav = states[asset.id]?.isFavorite ?? false
+        Button(isFav ? "Unfavorite" : "Favorite", systemImage: isFav ? "heart.slash" : "heart") {
+            setFavorite(!isFav, for: targets)
+        }
+        if !addableAlbums.isEmpty {
+            Menu("Add to Album", systemImage: "rectangle.stack.badge.plus") {
+                ForEach(addableAlbums) { album in
+                    Button(album.displayName) { add(targets, to: album) }
+                }
+            }
+        }
+        Divider()
+        Button("Move to Trash", systemImage: "trash", role: .destructive) {
+            requestTrash(targets)
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            if isSearchingPhotoLibrary {
+                PhotoLibrarySearchNoticeView()
+            }
+            if !selectedIDs.isEmpty {
+                HStack(spacing: 10) {
+                    if !addableAlbums.isEmpty {
+                        Menu {
+                            ForEach(addableAlbums) { album in
+                                Button(album.displayName) { add(selectedIDs, to: album) }
+                            }
+                        } label: {
+                            Label("Album", systemImage: "rectangle.stack.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .disabled(isWorking)
+                    }
+                    Button(role: .destructive) {
+                        requestTrash(selectedIDs)
+                    } label: {
+                        Label("Move \(selectedIDs.count) to Trash", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(isWorking)
+                }
+            }
+        }
         .padding()
         .background(.bar)
-        .confirmationDialog(
-            trashDialogTitle,
-            isPresented: $isConfirmingTrash,
-            titleVisibility: .visible
-        ) {
-            Button("Move to Trash", role: .destructive, action: trashSelected)
-        }
+        .overlay(alignment: .top) { Divider() }
     }
 
     private var trashDialogTitle: String {
-        selectedIDs.count == 1
-            ? String(localized: "Move 1 asset to the Immich trash?")
-            : String(localized: "Move \(selectedIDs.count) assets to the Immich trash?")
+        String(localized: "Move ^[\(trashTargetIDs.count) item](inflect: true) to the Immich trash?")
+    }
+
+    private func recomputeVisibleAssets() {
+        visibleAssets = allAssets.filter { asset in
+            guard filter.includes(asset.type) else { return false }
+            if hideCulled, states[asset.id]?.isChecked == true { return false }
+            return true
+        }
+        visibleAssetIDs = visibleAssets.map(\.id)
+        selectedIDs.formIntersection(visibleAssetIDs)
     }
 
     private func toggle(_ asset: ImmichAsset) {
+        guard !isWorking else { return }
         if selectedIDs.contains(asset.id) {
             selectedIDs.remove(asset.id)
         } else {
@@ -185,6 +289,7 @@ struct AlbumStreamView: View {
     }
 
     private func setSelected(_ id: String, _ isSelected: Bool) {
+        guard !isWorking else { return }
         if isSelected {
             selectedIDs.insert(id)
         } else {
@@ -193,7 +298,7 @@ struct AlbumStreamView: View {
     }
 
     private func toggleSelectAll() {
-        selectedIDs = allSelected ? [] : Set(assets.map(\.id))
+        selectedIDs = allSelected ? [] : Set(visibleAssetIDs)
     }
 
     private func startCulling(from assetID: String?) {
@@ -201,14 +306,16 @@ struct AlbumStreamView: View {
         dismiss()
     }
 
-    private func confirmTrash() {
+    private func requestTrash(_ ids: Set<String>) {
+        guard !ids.isEmpty, !isWorking else { return }
+        trashTargetIDs = ids
         isConfirmingTrash = true
     }
 
     private func retry() {
         isLoading = true
         loadError = nil
-        Task { await load() }
+        loadToken += 1
     }
 
     private func load() async {
@@ -226,8 +333,13 @@ struct AlbumStreamView: View {
             allAssets = try await client.fetchAssets(
                 albumIDs: selection.albumIDs, tagIDs: nil, order: settings.order.apiValue,
                 limit: Self.maxAssets, isNotInAlbum: selection.isNotInAlbum ? true : nil,
-                visibility: "timeline"
+                visibility: "timeline", withExif: false
             )
+            recomputeVisibleAssets()
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
         } catch {
             loadError = error.localizedDescription
             isLoading = false
@@ -241,25 +353,77 @@ struct AlbumStreamView: View {
 
     /// The same badges, by the same rules, as the deck — album membership included.
     private func seedStates(client: ImmichClient) async {
-        states = await AssetStateSeeder.seed(allAssets, client: client, settings: settings)
+        states = await AssetStateSeeder.seed(allAssets, client: client, settings: settings, selection: selection)
+        if hideCulled { recomputeVisibleAssets() }
     }
 
-    private func trashSelected() {
-        guard let client = settings.client else { return }
-        let ids = selectedIDs
-        let targets = allAssets.filter { ids.contains($0.id) }
-        let alsoDeleteLocally = settings.alsoDeleteFromPhotos
+    private func add(_ targetIDs: Set<String>, to album: ImmichAlbum) {
+        guard !isWorking, let client = settings.client else { return }
+        let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
+        guard !ids.isEmpty else { return }
+        isWorking = true
         Task {
+            defer { isWorking = false }
+            do {
+                try await client.addAssets(toAlbum: album.id, ids: ids)
+                if album.id == settings.destinationAlbumID {
+                    for id in ids { states[id, default: AssetCullState()].isInDestinationAlbum = true }
+                }
+                selectedIDs.subtract(ids)
+                toastMessage = String(localized: "Added \(ids.count) to \(album.displayName)")
+            } catch {
+                actionError = error.localizedDescription
+                isShowingActionError = true
+            }
+        }
+    }
+
+    private func setFavorite(_ favorite: Bool, for targetIDs: Set<String>) {
+        guard !isWorking, let client = settings.client else { return }
+        let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
+        guard !ids.isEmpty else { return }
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                try await client.setFavorite(ids: ids, isFavorite: favorite)
+                for id in ids { states[id, default: AssetCullState()].isFavorite = favorite }
+                toastMessage = favorite
+                    ? String(localized: "Favorited ^[\(ids.count) item](inflect: true)")
+                    : String(localized: "Unfavorited ^[\(ids.count) item](inflect: true)")
+            } catch {
+                actionError = error.localizedDescription
+                isShowingActionError = true
+            }
+        }
+    }
+
+    private func trashTargets() {
+        guard !isWorking, let client = settings.client else { return }
+        let ids = trashTargetIDs
+        trashTargetIDs = []
+        let targets = allAssets.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        let alsoDeleteLocally = settings.alsoDeleteFromPhotos
+        isWorking = true
+        Task {
+            defer {
+                isWorking = false
+                isSearchingPhotoLibrary = false
+            }
             do {
                 // Include any paired Live Photo movies so they're trashed with the still.
                 try await client.trashAssets(ids: targets.idsIncludingLivePhotoPairs)
                 stats.recordTrashed(count: targets.count)
                 allAssets.removeAll { ids.contains($0.id) }
-                selectedIDs = []
+                recomputeVisibleAssets()
+                selectedIDs.subtract(ids)
                 onTrashed(targets.count)
                 // Same rule as the deck: trashing also removes the local copy.
                 if alsoDeleteLocally {
-                    _ = await TrashPurger.deleteLocalCopies(of: targets)
+                    _ = await TrashPurger.deleteLocalCopies(of: targets) { searching in
+                        isSearchingPhotoLibrary = searching
+                    }
                 }
             } catch {
                 actionError = error.localizedDescription

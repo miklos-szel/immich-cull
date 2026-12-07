@@ -36,11 +36,11 @@ enum AlbumSelection: Identifiable, Hashable, Sendable {
     var title: String {
         switch self {
         case .entireLibrary:
-            String(localized: "Entire library")
+            String(localized: "Entire Library")
         case .albums(let albums):
             albums.map(\.displayName).joined(separator: ", ")
         case .notInAnyAlbum:
-            String(localized: "Not in any album")
+            String(localized: "Not in Any Album")
         }
     }
 }

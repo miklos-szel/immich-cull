@@ -108,6 +108,11 @@ struct SettingsView: View {
                 Section {
                     Picker("Album", selection: $settings.destinationAlbumID) {
                         Text("None").tag("")
+                        if !settings.destinationAlbumID.isEmpty,
+                           !sortedAlbums.contains(where: { $0.id == settings.destinationAlbumID }) {
+                            Text(settings.destinationAlbumName.isEmpty ? settings.destinationAlbumID : settings.destinationAlbumName)
+                                .tag(settings.destinationAlbumID)
+                        }
                         ForEach(sortedAlbums) { album in
                             Text(album.displayName).tag(album.id)
                         }
@@ -115,9 +120,9 @@ struct SettingsView: View {
                     .pickerStyle(.navigationLink)
                     .accessibilityIdentifier("destinationAlbumPicker")
                 } header: {
-                    Text("Pull-down album")
+                    Text("Destination album")
                 } footer: {
-                    Text("Pulling a photo down adds it to this album.")
+                    Text("The “Add to Album” swipe action files photos and videos into this album.")
                 }
 
                 StatsSectionView()
@@ -149,11 +154,16 @@ struct SettingsView: View {
                 }
             }
             .onChange(of: settings.destinationAlbumID) {
-                settings.destinationAlbumName = albums.first { $0.id == settings.destinationAlbumID }?.displayName ?? ""
+                if let match = albums.first(where: { $0.id == settings.destinationAlbumID }) {
+                    settings.destinationAlbumName = match.displayName
+                } else if settings.destinationAlbumID.isEmpty {
+                    settings.destinationAlbumName = ""
+                }
             }
             .task {
-                await loadAlbums()
-                await loadTags()
+                async let albumsTask: Void = loadAlbums()
+                async let tagsTask: Void = loadTags()
+                _ = await (albumsTask, tagsTask)
             }
         }
     }

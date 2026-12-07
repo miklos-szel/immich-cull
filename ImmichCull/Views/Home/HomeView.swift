@@ -19,6 +19,9 @@ struct HomeView: View {
     @State private var isShowingAbout = false
     @State private var isShowingTrashBin = false
     @State private var trashCount = 0
+    @State private var albumSearch = ""
+    @State private var loadToken = 0
+    @State private var wasBackgrounded = false
     /// Cleanup screens are pushed onto this path; emptying it means we're back
     /// on Home, which is one of the points where album counts may be stale.
     @State private var cleanupPath: [CleanupRoute] = []
@@ -26,7 +29,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack(path: $cleanupPath) {
             Group {
-                if let loadError {
+                if let loadError, albums.isEmpty {
                     ContentUnavailableView {
                         Label("Couldn't load albums", systemImage: "wifi.exclamationmark")
                     } description: {
@@ -85,7 +88,7 @@ struct HomeView: View {
                 }
             }
             .fullScreenCover(item: $streamSelection, onDismiss: onStreamDismissed) { selection in
-                AlbumStreamView(selection: selection, onStartCull: { startID, filter in
+                AlbumStreamView(selection: selection, albums: displayAlbums, onStartCull: { startID, filter in
                     pendingCull = CullRequest(selection: selection, startAssetID: startID, mediaFilter: filter)
                 }, onTrashed: { count in
                     trashCount += count
@@ -105,13 +108,25 @@ struct HomeView: View {
             .onChange(of: cleanupPath) { _, path in
                 if path.isEmpty { refreshHome() }
             }
-            // Catches edits made elsewhere (e.g. the Immich web UI).
+            // Catches edits made elsewhere (e.g. the Immich web UI), but only
+            // when returning from background with Home visible — not after
+            // dismissing a system Photos delete prompt, where statistics lag.
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { refreshHome() }
+                if phase == .background {
+                    wasBackgrounded = true
+                } else if phase == .active, wasBackgrounded {
+                    wasBackgrounded = false
+                    let homeVisible = streamSelection == nil && cullRequest == nil
+                        && !isShowingTrashBin && !isShowingSettings
+                    if homeVisible {
+                        refreshHome()
+                    }
+                }
             }
-            .task {
-                await loadAlbums()
-                await refreshTrashCount()
+            .task(id: loadToken) {
+                async let albumsTask: Void = loadAlbums()
+                async let trashTask: Void = refreshTrashCount()
+                _ = await (albumsTask, trashTask)
             }
         }
     }
@@ -138,32 +153,49 @@ struct HomeView: View {
             //     Text("Cleanup")
             // }
 
+            let client = settings.client
+            let query = albumSearch.trimmingCharacters(in: .whitespacesAndNewlines)
             Section {
-                EntireRollRowView(open: { streamSelection = .entireLibrary })
-                NotInAnyAlbumRowView(open: { streamSelection = .notInAnyAlbum })
-                ForEach(displayAlbums) { album in
+                if query.isEmpty {
+                    EntireRollRowView(open: { streamSelection = .entireLibrary })
+                    NotInAnyAlbumRowView(open: { streamSelection = .notInAnyAlbum })
+                }
+                ForEach(filteredAlbums) { album in
                     AlbumRowView(
                         album: album,
-                        thumbnailURL: thumbnailURL(for: album),
+                        thumbnailURL: thumbnailURL(for: album, client: client),
                         apiKey: settings.apiKey,
                         open: { streamSelection = .albums([album]) }
                     )
                 }
             } footer: {
                 if albums.isEmpty {
-                    Text("No albums on this server. You can still cull the entire roll.")
+                    Text("No albums on this server. You can still cull the entire library.")
+                } else if filteredAlbums.isEmpty {
+                    Text("No albums match “\(query)”.")
                 }
             }
         }
-        .refreshable { await loadAlbums() }
+        .searchable(text: $albumSearch, prompt: "Search albums")
+        .refreshable {
+            async let albumsTask: Void = loadAlbums()
+            async let trashTask: Void = refreshTrashCount()
+            _ = await (albumsTask, trashTask)
+        }
     }
 
     private var displayAlbums: [ImmichAlbum] {
         albums.sorted(by: settings.order)
     }
 
-    private func thumbnailURL(for album: ImmichAlbum) -> URL? {
-        guard let client = settings.client, let assetID = album.albumThumbnailAssetId else { return nil }
+    private var filteredAlbums: [ImmichAlbum] {
+        let query = albumSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return displayAlbums }
+        return displayAlbums.filter { $0.displayName.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func thumbnailURL(for album: ImmichAlbum, client: ImmichClient?) -> URL? {
+        guard let client, let assetID = album.albumThumbnailAssetId else { return nil }
         return client.thumbnailURL(assetID: assetID, size: "thumbnail")
     }
 
@@ -192,7 +224,7 @@ struct HomeView: View {
     private func reload() {
         isLoading = true
         loadError = nil
-        Task { await loadAlbums() }
+        loadToken += 1
     }
 
     /// Silent reload — no spinner, since the list is already on screen.
@@ -202,8 +234,9 @@ struct HomeView: View {
 
     private func refreshHome() {
         Task {
-            await loadAlbums()
-            await refreshTrashCount()
+            async let albumsTask: Void = loadAlbums()
+            async let trashTask: Void = refreshTrashCount()
+            _ = await (albumsTask, trashTask)
         }
     }
 
@@ -225,6 +258,10 @@ struct HomeView: View {
         do {
             albums = try await client.albums()
             loadError = nil
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
         } catch {
             loadError = error.localizedDescription
         }

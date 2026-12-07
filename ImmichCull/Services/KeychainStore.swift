@@ -5,7 +5,19 @@ import Security
 enum KeychainStore {
     private static let service = "com.local.ImmichCull"
 
+    /// Unit tests run in an `xctest` process with XCTest loaded, and get an
+    /// in-memory store instead of the login keychain. Reading the real one
+    /// there showed a keychain-access prompt for every rebuilt test bundle,
+    /// which hung the run, and tests have no business with the user's API key.
+    /// (UI tests drive the app as a separate process, so they're unaffected.)
+    private static let isUnitTest = NSClassFromString("XCTestCase") != nil
+    private static let testLock = NSLock()
+    nonisolated(unsafe) private static var testStore: [String: String] = [:]
+
     static func string(for key: String) -> String? {
+        if isUnitTest {
+            return testLock.withLock { testStore[key] }
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -22,18 +34,32 @@ enum KeychainStore {
     }
 
     static func set(_ value: String, for key: String) {
-        delete(key)
-        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
-        let attributes: [String: Any] = [
+        if isUnitTest {
+            testLock.withLock { testStore[key] = value.isEmpty ? nil : value }
+            return
+        }
+        guard !value.isEmpty, let data = value.data(using: .utf8) else {
+            delete(key)
+            return
+        }
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
-            kSecValueData as String: data
+            kSecAttrAccount as String: key
         ]
-        SecItemAdd(attributes as CFDictionary, nil)
+        let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var attributes = query
+            attributes[kSecValueData as String] = data
+            SecItemAdd(attributes as CFDictionary, nil)
+        }
     }
 
     static func delete(_ key: String) {
+        if isUnitTest {
+            testLock.withLock { testStore[key] = nil }
+            return
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

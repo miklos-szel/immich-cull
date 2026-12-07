@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Filename and capture date under the current card.
+/// Filename and camera capture date under the current card.
 struct CardCaptionView: View {
     let asset: ImmichAsset
 
@@ -9,8 +9,9 @@ struct CardCaptionView: View {
             Text(asset.originalFileName)
                 .font(.subheadline)
                 .lineLimit(1)
-            if let takenAt = asset.takenAt {
-                Text(takenAt, format: .dateTime.day().month().year().hour().minute())
+                .truncationMode(.middle)
+            if let formatted = asset.formattedCameraDateTime {
+                Text(formatted)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

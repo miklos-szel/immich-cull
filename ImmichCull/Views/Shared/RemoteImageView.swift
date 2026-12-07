@@ -16,6 +16,16 @@ struct RemoteImageView: View {
     @State private var image: UIImage?
     @State private var didFail = false
 
+    init(url: URL, apiKey: String, contentMode: ContentMode = .fit,
+         fallbackURL: URL? = nil, onUnavailable: (() -> Void)? = nil) {
+        self.url = url
+        self.apiKey = apiKey
+        self.contentMode = contentMode
+        self.fallbackURL = fallbackURL
+        self.onUnavailable = onUnavailable
+        _image = State(initialValue: ImageLoader.shared.cachedImage(for: url))
+    }
+
     var body: some View {
         ZStack {
             if let image {
@@ -41,6 +51,10 @@ struct RemoteImageView: View {
 
     private func load() async {
         didFail = false
+        if let cached = ImageLoader.shared.cachedImage(for: url) {
+            image = cached
+            return
+        }
         image = nil
 
         if let loaded = await fetch(url, retries: 2) {

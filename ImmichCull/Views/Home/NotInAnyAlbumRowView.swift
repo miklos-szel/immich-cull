@@ -14,6 +14,7 @@ struct NotInAnyAlbumRowView: View {
                     .foregroundStyle(.tint)
                     .frame(width: 56, height: 56)
                     .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading) {
                     Text("Not in Any Album")
                         .foregroundStyle(.primary)

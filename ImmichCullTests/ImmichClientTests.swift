@@ -52,4 +52,34 @@ final class ImmichClientTests: XCTestCase {
         let asset = try await MockImmich.client().asset(id: "gone")
         XCTAssertNil(asset)
     }
+
+    func testAssetExistsOnlyTreats400And404AsMissing() async {
+        let client = MockImmich.client()
+        server.assetLookupStatus = 503
+        let existsOn503 = await client.assetExists(id: "a1")
+        XCTAssertTrue(existsOn503, "transient 5xx must not drop healthy assets")
+
+        server.assetLookupStatus = 404
+        let existsOn404 = await client.assetExists(id: "a1")
+        XCTAssertFalse(existsOn404)
+
+        server.assetLookupStatus = 400
+        let existsOn400 = await client.assetExists(id: "a1")
+        XCTAssertFalse(existsOn400)
+    }
+
+    func testTakenAtParsesWithAndWithoutFractionalSeconds() {
+        let withFrac = ImmichAsset(id: "1", type: .image, originalFileName: "a.jpg",
+                                   localDateTime: "2026-06-10T12:30:45.000Z", isFavorite: nil,
+                                   isTrashed: nil, originalMimeType: nil, exifInfo: nil, tags: nil,
+                                   livePhotoVideoId: nil, deviceAssetId: nil, deviceId: nil,
+                                   fileCreatedAt: nil)
+        let withoutFrac = ImmichAsset(id: "2", type: .image, originalFileName: "b.jpg",
+                                      localDateTime: "2026-06-10T12:30:45Z", isFavorite: nil,
+                                      isTrashed: nil, originalMimeType: nil, exifInfo: nil, tags: nil,
+                                      livePhotoVideoId: nil, deviceAssetId: nil, deviceId: nil,
+                                      fileCreatedAt: nil)
+        XCTAssertNotNil(withFrac.takenAt)
+        XCTAssertEqual(withFrac.takenAt, withoutFrac.takenAt)
+    }
 }

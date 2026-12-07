@@ -7,19 +7,19 @@ struct CullOverviewMacView: View {
     let onClose: () -> Void
 
     @Environment(SettingsStore.self) private var settings
+    @State private var orderedAssets: [ImmichAsset] = []
 
-    /// Load order, not the live queue: `jump(to:)` rotates the queue, so
-    /// reading it directly reshuffles the grid every time you jump and return.
-    private var orderedAssets: [ImmichAsset] {
-        session.queue.sorted {
+    private func refreshOrder() {
+        orderedAssets = session.queue.sorted {
             (session.loadOrder[$0.id] ?? .max, $0.id) < (session.loadOrder[$1.id] ?? .max, $1.id)
         }
     }
 
     var body: some View {
+        let client = settings.client
         VStack(spacing: 0) {
             HStack {
-                Text("\(session.queue.count) remaining").font(.headline)
+                Text("^[\(session.queue.count) item](inflect: true) remaining").font(.headline)
                 Spacer()
                 Button("Close", action: onClose).keyboardShortcut(.cancelAction)
             }
@@ -34,11 +34,12 @@ struct CullOverviewMacView: View {
                         } label: {
                             GridCellView(
                                 asset: asset,
-                                client: settings.client,
+                                client: client,
                                 apiKey: settings.apiKey,
                                 state: session.state(for: asset),
                                 isSelected: asset.id == session.current?.id,
-                                isCursor: false)
+                                isCursor: false,
+                                showSelectionIndicator: false)
                         }
                         .buttonStyle(.plain)
                     }
@@ -46,5 +47,7 @@ struct CullOverviewMacView: View {
                 .padding(8)
             }
         }
+        .onAppear(perform: refreshOrder)
+        .onChange(of: session.queue.count) { _, _ in refreshOrder() }
     }
 }

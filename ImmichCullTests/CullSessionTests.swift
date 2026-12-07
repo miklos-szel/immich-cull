@@ -252,6 +252,60 @@ final class CullSessionTests: XCTestCase {
         XCTAssertFalse(session.queue.contains { $0.id == ids[2] })
     }
 
+    /// Regression test: failing trash + immediate undo while offline must NOT
+    /// run restore and re-apply the never-executed trash into `trashedAssets`
+    /// (which would delete an untrashed photo from local Photos on close).
+    func testFailedTrashThenImmediateUndoWhileOfflineLeavesAssetUntrashed() async {
+        server.addAssets(2)
+        server.failTrash = true
+        server.failRestore = true
+        let stats = StatsStore()
+        let before = snapshot(stats)
+        let session = makeSession(stats: stats)
+        await session.start()
+        let first = session.current!.id
+
+        session.trashCurrent()
+        session.undo()
+        await session.close()
+
+        XCTAssertEqual(session.trashedCount, 0, "must never mark an untrashed asset for local deletion")
+        XCTAssertEqual(session.current?.id, first)
+        XCTAssertEqual(snapshot(stats) - before, CullCounters())
+        XCTAssertTrue(server.requests("POST", "/api/trash/restore/assets").isEmpty,
+                      "revert should skip calling restore when the original trash failed")
+    }
+
+    func testUndoEnforcesSuppressionInternallyAfterBackStep() async {
+        server.addAssets(3)
+        let session = makeSession()
+        await session.start()
+
+        session.skipCurrent()
+        session.skipCurrent()
+        session.goToPreviousImage()
+        XCTAssertFalse(session.canUndo)
+
+        let headBefore = session.current?.id
+        session.undo()
+        await session.close()
+
+        XCTAssertEqual(session.current?.id, headBefore, "undo() must be a no-op while suppressed")
+    }
+
+    func testLoadCulledAssetsShortCircuitsWhenNoneAreCulled() async {
+        server.addAssets(3)
+        let session = makeSession()
+        await session.start()
+        let searchesBefore = server.requests("POST", "/api/search/metadata").count
+
+        await session.setOffersCulled(true)
+
+        XCTAssertTrue(session.offersCulled)
+        XCTAssertEqual(server.requests("POST", "/api/search/metadata").count, searchesBefore,
+                       "no search needed when culledAtLoad is empty")
+    }
+
     // MARK: Helpers
 
     private func makeSession(stats: StatsStore? = nil,

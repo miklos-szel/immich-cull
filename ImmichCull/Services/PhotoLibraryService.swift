@@ -59,21 +59,40 @@ enum PhotoLibraryService {
         }
 
         // Fuzzy pass: filename plus capture time, for the rest that have one.
-        let dated = remaining.filter { captureDate(of: $0) != nil }
-        guard let window = captureDateWindow(for: dated) else { return identifiers }
-        let wanted = Dictionary(grouping: dated) { $0.originalFileName.lowercased() }
+        // Pre-parse every target's capture date once and cluster into merged
+        // date intervals so trashing a 2018 photo and a 2026 photo never scans
+        // the entire 8-year local library (or re-parses ISO 8601 inside the loop).
+        let dated: [(asset: ImmichAsset, date: Date)] = remaining.compactMap { asset in
+            guard let date = captureDate(of: asset) else { return nil }
+            return (asset, date)
+        }
+        let intervals = mergedDateWindows(for: dated.map(\.date))
+        guard !intervals.isEmpty else { return identifiers }
+
+        let sortedDates = dated.map(\.date).sorted()
+        let wantedByName: [String: [Date]] = dated.reduce(into: [:]) { map, entry in
+            map[entry.asset.originalFileName.lowercased(), default: []].append(entry.date)
+        }
         let alreadyMatched = Set(identifiers)
 
         let options = PHFetchOptions()
         options.includeHiddenAssets = true
-        options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate <= %@",
-                                        window.start as NSDate, window.end as NSDate)
+        options.includeAllBurstAssets = true
+        let subpredicates = intervals.map { window in
+            NSPredicate(format: "creationDate >= %@ AND creationDate <= %@",
+                        window.start as NSDate, window.end as NSDate)
+        }
+        options.predicate = subpredicates.count == 1
+            ? subpredicates[0]
+            : NSCompoundPredicate(orPredicateWithSubpredicates: subpredicates)
+
         PHAsset.fetchAssets(with: options).enumerateObjects { phAsset, _, _ in
             guard !alreadyMatched.contains(phAsset.localIdentifier),
-                  dated.contains(where: { datesMatch(phAsset.creationDate, captureDate(of: $0)) }) else { return }
+                  let creation = phAsset.creationDate,
+                  hasMatchingDate(creation, inSorted: sortedDates) else { return }
             for name in filenames(of: phAsset) {
-                guard let matches = wanted[name] else { continue }
-                if matches.contains(where: { datesMatch(phAsset.creationDate, captureDate(of: $0)) }) {
+                guard let candidateDates = wantedByName[name] else { continue }
+                if candidateDates.contains(where: { datesMatch(creation, $0) }) {
                     identifiers.append(phAsset.localIdentifier)
                     break
                 }
@@ -112,11 +131,47 @@ enum PhotoLibraryService {
         asset.createdAt ?? asset.takenAt
     }
 
-    private static func captureDateWindow(for assets: [ImmichAsset]) -> (start: Date, end: Date)? {
-        let dates = assets.compactMap(captureDate)
-        guard let earliest = dates.min(), let latest = dates.max() else { return nil }
+    /// Merges `[date ± (maxOffset + slack)]` windows into sorted non-overlapping
+    /// ranges so Photos fetches only around the relevant capture times.
+    private static func mergedDateWindows(for dates: [Date]) -> [(start: Date, end: Date)] {
+        guard !dates.isEmpty else { return [] }
         let pad = maxOffset + slack
-        return (earliest.addingTimeInterval(-pad), latest.addingTimeInterval(pad))
+        let sorted = dates.sorted()
+        var windows: [(start: Date, end: Date)] = []
+        for date in sorted {
+            let start = date.addingTimeInterval(-pad)
+            let end = date.addingTimeInterval(pad)
+            if let last = windows.last, start <= last.end {
+                windows[windows.count - 1].end = max(last.end, end)
+            } else {
+                windows.append((start, end))
+            }
+        }
+        return windows
+    }
+
+    /// Binary-searches `sorted` for any target within `±(maxOffset + slack)` of
+    /// `candidate`, then runs the exact timezone-step match on that narrow slice.
+    private static func hasMatchingDate(_ candidate: Date, inSorted sorted: [Date]) -> Bool {
+        let pad = maxOffset + slack
+        let lowBound = candidate.addingTimeInterval(-pad)
+        let highBound = candidate.addingTimeInterval(pad)
+        var lo = 0
+        var hi = sorted.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sorted[mid] < lowBound {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        var idx = lo
+        while idx < sorted.count && sorted[idx] <= highBound {
+            if datesMatch(candidate, sorted[idx]) { return true }
+            idx += 1
+        }
+        return false
     }
 
     /// Same instant, or the same instant shifted by a plausible timezone

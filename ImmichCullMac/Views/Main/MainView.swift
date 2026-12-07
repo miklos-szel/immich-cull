@@ -9,6 +9,8 @@ enum SidebarItem: Hashable {
     case entireLibrary
     case notInAnyAlbum
     case album(id: String)
+    case similarPhotos
+    case duplicates
 }
 
 /// A request to open the culling deck for a selection, optionally at a photo.
@@ -25,15 +27,25 @@ struct MainView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var albums: [ImmichAlbum] = []
+    @State private var displayAlbums: [ImmichAlbum] = []
     @State private var loadError: String?
     @State private var isLoading = true
+    @State private var wasBackgrounded = false
     @State private var selection: SidebarItem? = .entireLibrary
     @State private var trashCount = 0
     @State private var cullRequest: CullRequest?
     @State private var showTrash = false
     /// After culling, the asset the grid should scroll back to.
     @State private var revealAssetID: String?
+    /// The grid's filter when it launched the deck, so the rebuilt grid comes
+    /// back with it instead of the Settings default.
+    @State private var lastGridFilter: MediaTypeFilter?
+    /// The Similar Photos / Duplicates sessions, kept here so their results
+    /// and pending marks survive visiting another sidebar item.
+    @State private var toolSessions = ToolSessions()
     @State private var albumSearch = ""
+    @State private var gridRefreshToken = 0
+    @State private var restoredFromTrash = false
 
     var body: some View {
         Group {
@@ -41,12 +53,13 @@ struct MainView: View {
                 // The deck fills the whole (resizable) main window rather than a
                 // fixed-size sheet, so the culling window can be resized freely.
                 CullMacView(selection: request.selection, startAssetID: request.startAssetID,
-                            mediaFilter: request.mediaFilter) { revealID, trashed in
+                            mediaFilter: request.mediaFilter, initialTrashCount: trashCount) { revealID, trashDelta in
                     revealAssetID = revealID
+                    lastGridFilter = request.mediaFilter
                     cullRequest = nil
                     // Local, not a statistics re-read: that endpoint lags the
                     // writes that just happened and would show the old total.
-                    trashCount += trashed
+                    trashCount = max(0, trashCount + trashDelta)
                     refreshAlbums()
                 }
             } else {
@@ -56,28 +69,45 @@ struct MainView: View {
                 } detail: {
                     detail
                 }
+                .onChange(of: selection) { _, _ in
+                    lastGridFilter = nil
+                    revealAssetID = nil
+                }
             }
         }
-        .sheet(isPresented: $showTrash, onDismiss: refreshAlbums) {
+        .sheet(isPresented: $showTrash, onDismiss: {
+            refreshAlbums()
+            if restoredFromTrash {
+                restoredFromTrash = false
+                gridRefreshToken += 1
+            }
+        }) {
             if let client = settings.client {
-                TrashBinMacView(client: client) { ids, _ in
+                TrashBinMacView(client: client) { ids, restored in
                     trashCount = max(0, trashCount - ids.count)
+                    if restored { restoredFromTrash = true }
                 }
                 .frame(minWidth: 760, idealWidth: 1000, maxWidth: .infinity,
                        minHeight: 560, idealHeight: 760, maxHeight: .infinity)
             }
         }
         .task {
-            await loadAlbums()
-            await refreshTrashCount()
+            async let albumsTask: Void = loadAlbums()
+            async let trashTask: Void = refreshTrashCount()
+            _ = await (albumsTask, trashTask)
         }
-        // Catches edits made elsewhere (e.g. the Immich web UI) — the one time
-        // re-reading the statistics is right, as no local write just happened.
+        // Catches edits made elsewhere (e.g. the Immich web UI) when returning
+        // from background — not on initial launch where `.task` already runs.
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            Task {
-                await loadAlbums()
-                await refreshTrashCount()
+            if phase == .background {
+                wasBackgrounded = true
+            } else if phase == .active, wasBackgrounded {
+                wasBackgrounded = false
+                Task {
+                    async let albumsTask: Void = loadAlbums()
+                    async let trashTask: Void = refreshTrashCount()
+                    _ = await (albumsTask, trashTask)
+                }
             }
         }
     }
@@ -92,12 +122,20 @@ struct MainView: View {
                 Label("Not in Any Album", systemImage: "questionmark.folder")
                     .tag(SidebarItem.notInAnyAlbum)
             }
+            Section("Tools") {
+                Label(SimilarGroupingMode.similarShots.title,
+                      systemImage: SimilarGroupingMode.similarShots.systemImage)
+                    .tag(SidebarItem.similarPhotos)
+                Label(SimilarGroupingMode.duplicates.title,
+                      systemImage: SimilarGroupingMode.duplicates.systemImage)
+                    .tag(SidebarItem.duplicates)
+            }
             Section("Albums") {
                 ForEach(sidebarAlbums) { album in
                     Label {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(album.displayName).lineLimit(1)
-                            Text("\(album.assetCount) items")
+                            Text("^[\(album.assetCount) item](inflect: true)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -106,42 +144,49 @@ struct MainView: View {
                     }
                     .tag(SidebarItem.album(id: album.id))
                 }
-                if albums.isEmpty && !isLoading {
-                    Text("No albums on this server.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if sidebarAlbums.isEmpty {
-                    Text("No albums match “\(albumSearch)”.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if !isLoading {
+                    if albums.isEmpty {
+                        Text("No albums on this server.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if sidebarAlbums.isEmpty {
+                        Text("No albums match “\(albumSearch)”.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .searchable(text: $albumSearch, placement: .sidebar, prompt: "Search albums")
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
                 Button {
                     showTrash = true
                 } label: {
-                    Label("Trash", systemImage: "trash")
-                    if trashCount > 0 {
-                        Text("\(trashCount)")
-                            .font(.caption.monospacedDigit())
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(.red, in: .capsule)
-                            .foregroundStyle(.white)
+                    HStack(spacing: 6) {
+                        Label("Trash", systemImage: "trash")
+                        if trashCount > 0 {
+                            Text(trashCount > 999 ? "999+" : "\(trashCount)")
+                                .font(.caption.monospacedDigit())
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(.red, in: .capsule)
+                                .foregroundStyle(.white)
+                        }
                     }
                 }
                 .buttonStyle(.borderless)
                 .keyboardShortcut(settings.shortcut(for: .showTrash))
                 Spacer()
                 SettingsLink {
-                    Image(systemName: "gearshape")
+                    Label("Settings", systemImage: "gearshape")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
+                .help("Settings (⌘,)")
             }
             .padding(8)
             .background(.bar)
+            .overlay(alignment: .top) { Divider() }
         }
     }
 
@@ -157,12 +202,20 @@ struct MainView: View {
             } actions: {
                 Button("Retry") { Task { await loadAlbums() } }
             }
+        } else if let selection, let mode = toolMode(for: selection), let client = settings.client {
+            SimilarPhotosMacView(mode: mode, session: toolSessions.session(for: mode, client: client),
+                                 albums: displayAlbums) { trashed in
+                trashCount += trashed
+                refreshAlbums()
+            }
+            .id(selection)
         } else if let selection, let source = albumSelection(for: selection) {
             LibraryGridView(selection: source, albums: displayAlbums,
-                            revealID: revealAssetID) { assetID, filter in
+                            revealID: revealAssetID, initialFilter: lastGridFilter,
+                            refreshToken: gridRefreshToken) { assetID, filter in
                 cullRequest = CullRequest(selection: source, startAssetID: assetID, mediaFilter: filter)
             } onChanged: { trashed in
-                trashCount += trashed
+                trashCount = max(0, trashCount + trashed)
                 refreshAlbums()
             }
             .id(selection)
@@ -177,14 +230,15 @@ struct MainView: View {
         case .entireLibrary: .entireLibrary
         case .notInAnyAlbum: .notInAnyAlbum
         case .album(let id): albums.first { $0.id == id }.map { .albums([$0]) }
+        case .similarPhotos, .duplicates: nil
         }
     }
 
-    private var displayAlbums: [ImmichAlbum] {
-        albums.sorted { lhs, rhs in
-            let l = lhs.sortDate ?? .distantPast
-            let r = rhs.sortDate ?? .distantPast
-            return settings.order == .newestFirst ? l > r : l < r
+    private func toolMode(for item: SidebarItem) -> SimilarGroupingMode? {
+        switch item {
+        case .similarPhotos: .similarShots
+        case .duplicates: .duplicates
+        default: nil
         }
     }
 
@@ -209,8 +263,12 @@ struct MainView: View {
     private func loadAlbums() async {
         guard let client = settings.client else { isLoading = false; return }
         do {
-            albums = try await client.albums()
+            let loaded = try await client.albums()
+            albums = loaded
+            displayAlbums = loaded.alphabetized
             loadError = nil
+        } catch is CancellationError {
+            return
         } catch {
             loadError = error.localizedDescription
         }

@@ -29,15 +29,17 @@ final class BlurScanSession {
 
     func start() async {
         do {
-            let images = try await client
-                .fetchAssets(albumIDs: nil, tagIDs: nil, order: "desc", limit: Self.assetLimit)
-                .filter { $0.type == .image }
+            let images = try await client.fetchAssets(
+                albumIDs: nil, tagIDs: nil, order: "desc", limit: Self.assetLimit,
+                type: "IMAGE", visibility: "timeline", withExif: false
+            ) { $0.type == .image }
+            guard !Task.isCancelled else { return }
             totalCount = images.count
             let client = client
             await withTaskGroup(of: BlurResult?.self) { group in
                 var iterator = images.makeIterator()
                 for _ in 0..<Self.concurrency {
-                    guard let asset = iterator.next() else { break }
+                    guard !Task.isCancelled, let asset = iterator.next() else { break }
                     group.addTask { await Self.score(asset, client: client) }
                 }
                 for await result in group {
@@ -45,14 +47,18 @@ final class BlurScanSession {
                     if let result {
                         results.append(result)
                     }
-                    if let asset = iterator.next() {
+                    if !Task.isCancelled, let asset = iterator.next() {
                         group.addTask { await Self.score(asset, client: client) }
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             results.sort { $0.score < $1.score }
             phase = .finished
+        } catch is CancellationError {
+            return
         } catch {
+            if Task.isCancelled { return }
             phase = .failed(error.localizedDescription)
         }
     }
@@ -62,10 +68,12 @@ final class BlurScanSession {
     }
 
     private nonisolated static func score(_ asset: ImmichAsset, client: ImmichClient) async -> BlurResult? {
+        guard !Task.isCancelled else { return nil }
         let url = client.thumbnailURL(assetID: asset.id, size: "thumbnail")
-        guard let image = try? await ImageLoader.shared.image(at: url, apiKey: client.apiKey) else {
+        guard let image = try? await ImageLoader.shared.image(at: url, apiKey: client.apiKey),
+              let score = BlurAnalyzer.sharpnessScore(of: image) else {
             return nil
         }
-        return BlurResult(asset: asset, score: BlurAnalyzer.sharpnessScore(of: image))
+        return BlurResult(asset: asset, score: score)
     }
 }

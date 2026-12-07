@@ -15,6 +15,7 @@ final class MockImmich: @unchecked Sendable {
         var isFavorite = false
         var isTrashed = false
         var livePhotoVideoId: String?
+        var fileSize: Int64?
     }
 
     struct Request {
@@ -32,6 +33,9 @@ final class MockImmich: @unchecked Sendable {
     private var _tagged: [String: Set<String>] = [:]   // tag id -> asset ids
     private var _log: [Request] = []
     private var _failTrash = false
+    private var _failRestore = false
+    private var _assetLookupStatus: Int?
+    private var _duplicates: [(id: String, members: [String], keep: [String])] = []
 
     static let baseURL = URL(string: "https://mock.immich.test")!
 
@@ -59,6 +63,11 @@ final class MockImmich: @unchecked Sendable {
         lock.withLock { _assets.append(asset) }
     }
 
+    /// A group `GET /duplicates` reports, as Immich's detection would.
+    func addDuplicateGroup(id: String, members: [String], keep: [String] = []) {
+        lock.withLock { _duplicates.append((id, members, keep)) }
+    }
+
     func addAlbum(id: String, name: String, members: [String] = []) {
         lock.withLock { _albums[id] = (name, Set(members)) }
     }
@@ -82,6 +91,16 @@ final class MockImmich: @unchecked Sendable {
         set { lock.withLock { _failTrash = newValue } }
     }
 
+    var failRestore: Bool {
+        get { lock.withLock { _failRestore } }
+        set { lock.withLock { _failRestore = newValue } }
+    }
+
+    var assetLookupStatus: Int? {
+        get { lock.withLock { _assetLookupStatus } }
+        set { lock.withLock { _assetLookupStatus = newValue } }
+    }
+
     // MARK: Inspection
 
     var log: [Request] { lock.withLock { _log } }
@@ -98,7 +117,7 @@ final class MockImmich: @unchecked Sendable {
 
     // MARK: Routing
 
-    func handle(method: String, path: String, body: [String: Any]) -> (Int, Any) {
+    func handle(method: String, path: String, query: String? = nil, body: [String: Any]) -> (Int, Any) {
         lock.withLock {
             _log.append(Request(method: method, path: path, body: body))
             let parts = path.split(separator: "/").map(String.init)   // ["api", ...]
@@ -128,8 +147,18 @@ final class MockImmich: @unchecked Sendable {
                 _tagged[p[1], default: []].subtract(ids)
                 return (200, [[String: Any]]())
             case ("GET", ["albums"]):
-                return (200, _albums.map { ["id": $0.key, "albumName": $0.value.name,
-                                            "assetCount": $0.value.members.count] })
+                // Like Immich: `?assetId=` narrows to the albums containing it.
+                let assetID = query.flatMap { URLComponents(string: "?\($0)")?.queryItems }?
+                    .first { $0.name == "assetId" }?.value
+                return (200, _albums.filter { assetID == nil || $0.value.members.contains(assetID!) }
+                    .map { ["id": $0.key, "albumName": $0.value.name, "assetCount": $0.value.members.count] })
+            case ("GET", ["duplicates"]):
+                return (200, _duplicates.map { group in
+                    ["duplicateId": group.id,
+                     "assets": group.members.compactMap { id in _assets.first { $0.id == id } }
+                        .filter { !$0.isTrashed }.map(assetJSON),
+                     "suggestedKeepAssetIds": group.keep] as [String: Any]
+                })
             case ("PUT", let p) where p.count == 3 && p[0] == "albums":
                 _albums[p[1]]?.members.formUnion(ids)
                 return (200, [[String: Any]]())
@@ -147,6 +176,7 @@ final class MockImmich: @unchecked Sendable {
                 }
                 return (204, [String: Any]())
             case ("POST", ["trash", "restore", "assets"]):
+                if _failRestore { return (500, ["message": "restore failed"]) }
                 for index in _assets.indices where ids.contains(_assets[index].id) {
                     _assets[index].isTrashed = false
                 }
@@ -158,6 +188,9 @@ final class MockImmich: @unchecked Sendable {
                 }
                 return (204, [String: Any]())
             case ("GET", let p) where p.count == 2 && p[0] == "assets":
+                if let status = _assetLookupStatus {
+                    return (status, ["message": "simulated status \(status)"])
+                }
                 guard let asset = _assets.first(where: { $0.id == p[1] }) else {
                     return (400, ["message": "Not found or no asset.read access"])
                 }
@@ -209,6 +242,7 @@ final class MockImmich: @unchecked Sendable {
             "isTrashed": asset.isTrashed,
         ]
         if let live = asset.livePhotoVideoId { json["livePhotoVideoId"] = live }
+        if let size = asset.fileSize { json["exifInfo"] = ["fileSizeInByte": size] }
         return json
     }
 }
@@ -223,7 +257,8 @@ final class MockImmichProtocol: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return }
         let (status, json) = MockImmich.current.handle(method: request.httpMethod ?? "GET",
-                                                       path: url.path(), body: bodyJSON())
+                                                       path: url.path(), query: url.query(),
+                                                       body: bodyJSON())
         let data = (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": "application/json"])!

@@ -15,8 +15,12 @@ struct ServerSettingsView: View {
                 Button {
                     checkConnection()
                 } label: {
-                    if checking { ProgressView().controlSize(.small) } else { Text("Check Connection") }
+                    HStack(spacing: 6) {
+                        if checking { ProgressView().controlSize(.small) }
+                        Text(checking ? "Checking…" : "Check Connection")
+                    }
                 }
+                .disabled(checking)
                 if let status {
                     Text(status).font(.callout).foregroundStyle(.secondary)
                 }
@@ -43,7 +47,6 @@ struct ServerSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding()
     }
 
     private func checkConnection() {

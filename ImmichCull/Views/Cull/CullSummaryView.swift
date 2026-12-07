@@ -23,9 +23,10 @@ struct CullSummaryView: View {
 
     private var summaryText: Text {
         if session.reviewedCount == 0 {
-            Text("Nothing left to review here. Everything has already been checked.")
+            return Text("Nothing left to review here. Everything has already been checked.")
         } else {
-            Text("Reviewed ^[\(session.reviewedCount) photo](inflect: true): \(session.trashedCount) trashed, \(session.savedToAlbumCount) added to the album, \(session.favoritedCount) favorited.")
+            let counters = session.counters
+            return Text("Reviewed ^[\(session.reviewedCount) item](inflect: true): \(counters.trashed) trashed, \(counters.savedToAlbum) added to the album, \(counters.favorited) favorited.")
         }
     }
 }

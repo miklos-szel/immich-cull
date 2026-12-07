@@ -8,13 +8,14 @@ struct EntireRollRowView: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 12) {
-                Image(systemName: "photo.stack")
+                Image(systemName: "photo.on.rectangle.angled")
                     .font(.title2)
                     .foregroundStyle(.tint)
                     .frame(width: 56, height: 56)
                     .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading) {
-                    Text("Entire Roll")
+                    Text("Entire Library")
                         .foregroundStyle(.primary)
                     Text("All photos and videos")
                         .font(.subheadline)

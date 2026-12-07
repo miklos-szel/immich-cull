@@ -5,18 +5,19 @@ struct SessionStatsView: View {
     let session: CullSession
 
     var body: some View {
+        let counters = session.counters
         HStack(spacing: 16) {
-            counter(session.trashedCount, systemImage: "trash.fill", tint: .red)
-            counter(session.skippedCount, systemImage: "chevron.forward.circle.fill", tint: .gray)
-            counter(session.savedToAlbumCount, systemImage: "rectangle.stack.badge.plus", tint: .blue)
-            if session.favoritedCount > 0 {
-                counter(session.favoritedCount, systemImage: "heart.fill", tint: .pink)
+            counter(counters.trashed, systemImage: "trash.fill", tint: .red)
+            counter(counters.skipped, systemImage: "chevron.forward.circle.fill", tint: .gray)
+            counter(counters.savedToAlbum, systemImage: "rectangle.stack.badge.plus", tint: .blue)
+            if counters.favorited > 0 {
+                counter(counters.favorited, systemImage: "heart.fill", tint: .pink)
             }
         }
         .font(.footnote)
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(session.trashedCount) trashed, \(session.skippedCount) reviewed, \(session.savedToAlbumCount) added to album, \(session.favoritedCount) favorited")
+        .accessibilityLabel("\(counters.trashed) trashed, \(counters.skipped) reviewed, \(counters.savedToAlbum) added to album, \(counters.favorited) favorited")
     }
 
     private func counter(_ count: Int, systemImage: String, tint: Color) -> some View {

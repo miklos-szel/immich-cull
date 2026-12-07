@@ -29,8 +29,19 @@ struct CleanupGridCellView: View {
         .buttonStyle(.plain)
         // Lets UI tests find cells without depending on the container type.
         .accessibilityIdentifier("gridCell")
-        .accessibilityLabel(asset.originalFileName)
+        .accessibilityLabel(accessibilityDescription)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var accessibilityDescription: String {
+        var parts = [asset.originalFileName]
+        if asset.type == .video { parts.append(String(localized: "Video")) }
+        else if asset.isLivePhoto { parts.append(String(localized: "Live Photo")) }
+        if state.isChecked { parts.append(String(localized: "Culled")) }
+        if state.isFavorite { parts.append(String(localized: "Favorite")) }
+        if state.isInDestinationAlbum { parts.append(String(localized: "In destination album")) }
+        if let caption { parts.append(caption) }
+        return parts.joined(separator: ", ")
     }
 
     private var thumbnail: some View {
@@ -55,7 +66,8 @@ struct CleanupGridCellView: View {
             }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? selectionTint : .white)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, isSelected ? selectionTint : .black.opacity(0.35))
                     .shadow(radius: 2)
                     .padding(6)
                     .accessibilityHidden(true)

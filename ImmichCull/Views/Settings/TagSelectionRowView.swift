@@ -23,6 +23,7 @@ struct TagSelectionRowView: View {
                 Spacer()
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .accessibilityHidden(true)
             }
             .contentShape(.rect)
         }

@@ -12,16 +12,18 @@ struct CullGridView: View {
 
     @State private var selectedIDs: Set<String> = []
     @State private var isConfirmingTrash = false
+    @State private var cachedAssets: [ImmichAsset] = []
+    @State private var cachedAssetIDs: [String] = []
 
-    /// A stable display order for the overview. The live queue is rotated by
-    /// `jump(to:)`, so reading it directly reshuffles the grid every time you dip
-    /// into a photo and come back. Sorting by the session's load order — the
-    /// server's order for the chosen "Review order", oldest-first included —
-    /// keeps it put without touching the queue the session actually culls from.
-    private var orderedAssets: [ImmichAsset] {
+    private func computeOrderedAssets() -> [ImmichAsset] {
         session.queue.sorted {
             (session.loadOrder[$0.id] ?? .max, $0.id) < (session.loadOrder[$1.id] ?? .max, $1.id)
         }
+    }
+
+    private func refreshOrderedAssets() {
+        cachedAssets = computeOrderedAssets()
+        cachedAssetIDs = cachedAssets.map(\.id)
     }
 
     private func allSelected(among assets: [ImmichAsset]) -> Bool {
@@ -29,16 +31,14 @@ struct CullGridView: View {
     }
 
     var body: some View {
-        // Sort once per render and thread the result through every consumer,
-        // rather than re-sorting the queue on each read of `orderedAssets`.
-        let assets = orderedAssets
+        let assets = cachedAssets
         NavigationStack {
             Group {
                 if assets.isEmpty {
                     ContentUnavailableView {
                         Label("Nothing left", systemImage: "checkmark.seal")
                     } description: {
-                        Text("Every photo here has been reviewed.")
+                        Text("Every item here has been reviewed.")
                     }
                 } else {
                     grid(assets: assets)
@@ -52,7 +52,7 @@ struct CullGridView: View {
                 }
                 if !assets.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        // Select exactly one photo to continue the run from it.
+                        // Select exactly one item to continue the run from it.
                         Button("Continue Here", systemImage: "play.rectangle", action: continueFromSelection)
                             .disabled(selectedIDs.count != 1)
                     }
@@ -68,6 +68,8 @@ struct CullGridView: View {
                     trashButton
                 }
             }
+            .onAppear(perform: refreshOrderedAssets)
+            .onChange(of: session.queue.count) { _, _ in refreshOrderedAssets() }
         }
     }
 
@@ -86,6 +88,7 @@ struct CullGridView: View {
                         isSelected: selectedIDs.contains(asset.id),
                         caption: nil,
                         state: session.state(for: asset),
+                        selectionTint: .accentColor,
                         client: client,
                         toggle: { toggleSelect(asset) }
                     )
@@ -95,7 +98,7 @@ struct CullGridView: View {
             .padding(.horizontal, 4)
         }
         .dragSelection(
-            ids: assets.map(\.id),
+            ids: cachedAssetIDs,
             autoScroll: true,
             isSelected: { selectedIDs.contains($0) },
             onPaint: setSelected
@@ -103,7 +106,7 @@ struct CullGridView: View {
     }
 
     private var hint: Text {
-        Text("Press and drag to select. Pick one photo, then Continue Here to cull from it.")
+        Text("Press and drag to select. Pick one item, then Continue Here to cull from it.")
     }
 
     private var trashButton: some View {
@@ -115,6 +118,7 @@ struct CullGridView: View {
         .controlSize(.large)
         .padding()
         .background(.bar)
+        .overlay(alignment: .top) { Divider() }
         .confirmationDialog(
             trashDialogTitle,
             isPresented: $isConfirmingTrash,
@@ -125,9 +129,7 @@ struct CullGridView: View {
     }
 
     private var trashDialogTitle: String {
-        selectedIDs.count == 1
-            ? String(localized: "Move 1 photo to the Immich trash?")
-            : String(localized: "Move \(selectedIDs.count) photos to the Immich trash?")
+        String(localized: "Move ^[\(selectedIDs.count) item](inflect: true) to the Immich trash?")
     }
 
     /// Continue the run from the single selected photo.

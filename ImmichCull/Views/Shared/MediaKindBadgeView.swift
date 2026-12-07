@@ -25,12 +25,13 @@ struct MediaKindBadgeView: View {
 
     private func badge<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
-            .font(compact ? .system(size: 9, weight: .bold) : .caption.bold())
+            .font(compact ? .caption2.bold() : .caption.bold())
             .foregroundStyle(.white)
             .shadow(radius: 2)
-            .padding(.horizontal, compact ? 4 : 6)
+            .padding(.horizontal, compact ? 5 : 6)
             .padding(.vertical, compact ? 2 : 3)
-            .background(.black.opacity(0.35), in: .capsule)
+            .background(.black.opacity(0.45), in: .capsule)
             .padding(compact ? 4 : 12)
+            .allowsHitTesting(false)
     }
 }

@@ -4,6 +4,7 @@
 Serves on 127.0.0.1:2283. API key: "test-key".
 Logs every mutating call to mock_immich.log (JSON lines) for post-run assertions.
 """
+from urllib.parse import parse_qs, urlparse
 import json
 import os
 import struct
@@ -68,14 +69,14 @@ def build_assets():
             "localDateTime": f"2026-06-{10 + i:02d}T12:00:00.000Z",
             "isFavorite": False,
             "originalMimeType": "image/jpeg",
-            "exifInfo": {"make": "Apple", "model": "iPhone 14 Pro"},
+            "exifInfo": {"make": "Apple", "model": "iPhone 14 Pro", "fileSizeInByte": 2345678},
             "trashed": False,
             "color": COLORS[i % len(COLORS)],
         })
     # Asset 6 is a screenshot: PNG, no camera EXIF, telltale filename.
     assets[6]["originalFileName"] = "Screenshot_2026-07-01.png"
     assets[6]["originalMimeType"] = "image/png"
-    assets[6]["exifInfo"] = {"make": None, "model": None}
+    assets[6]["exifInfo"] = {"make": None, "model": None, "fileSizeInByte": 345678}
     # Asset 3 has no generated preview (real servers do this); the app should
     # fall back to the original rather than showing a broken card.
     assets[3]["previewMissing"] = True
@@ -210,10 +211,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"id": make_id("user"), "name": "Test User", "email": "test@example.com"})
 
         if method == "GET" and path == "/api/albums":
-            return self.send_json([
-                album_dto(TEST_ALBUM_ID, "Test Album"),
-                album_dto(KEEPERS_ALBUM_ID, "Keepers"),
-            ])
+            albums = [(TEST_ALBUM_ID, "Test Album"), (KEEPERS_ALBUM_ID, "Keepers")]
+            # Like Immich: `?assetId=` narrows to the albums containing it.
+            query = parse_qs(urlparse(self.path).query)
+            if "assetId" in query:
+                asset_id = query["assetId"][0]
+                albums = [(i, n) for i, n in albums if asset_id in ALBUM_MEMBERS[i]]
+            return self.send_json([album_dto(i, n) for i, n in albums])
 
         if method == "GET" and path == "/api/tags":
             return self.send_json([

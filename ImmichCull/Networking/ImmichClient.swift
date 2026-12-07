@@ -9,15 +9,29 @@ struct ImmichClient: Sendable {
     /// Server search pages are fetched at this fixed size. It must not vary
     /// between pages: Immich turns `page` into an offset of `(page - 1) * size`,
     /// so shrinking the last request's size re-reads or skips items.
-    private static let pageSize = 250
+    static let pageSize = 250
+
+    /// Shared ephemeral session for production clients: avoids creating (and
+    /// leaking) a fresh `URLSession` per `ImmichClient`, preserves HTTP/2
+    /// keep-alive connections, and keeps private metadata out of disk caches.
+    private static let sharedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 30
+        return URLSession(configuration: config)
+    }()
 
     /// `configuration` exists for unit tests, which install a stub `URLProtocol`.
-    init(serverURL: URL, apiKey: String, configuration: URLSessionConfiguration = .default) {
+    init(serverURL: URL, apiKey: String, configuration: URLSessionConfiguration? = nil) {
         self.serverURL = serverURL
         self.apiKey = apiKey
 
-        configuration.timeoutIntervalForRequest = 30
-        session = URLSession(configuration: configuration)
+        if let configuration {
+            configuration.timeoutIntervalForRequest = 30
+            session = URLSession(configuration: configuration)
+        } else {
+            session = Self.sharedSession
+        }
     }
 
     // MARK: Endpoints
@@ -26,7 +40,8 @@ struct ImmichClient: Sendable {
     static func ping(serverURL: URL, timeout: TimeInterval = 2) async -> Bool {
         var request = URLRequest(url: serverURL.appending(path: "api/server/ping"))
         request.timeoutInterval = timeout
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await sharedSession.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let pong = try? JSONDecoder().decode(PingResponse.self, from: data) else {
             return false
@@ -40,6 +55,12 @@ struct ImmichClient: Sendable {
 
     func albums() async throws -> [ImmichAlbum] {
         try await get("albums")
+    }
+
+    /// The albums that contain one asset.
+    func albums(containing assetID: String) async throws -> [ImmichAlbum] {
+        let url = apiURL("albums").appending(queryItems: [URLQueryItem(name: "assetId", value: assetID)])
+        return try await decode(send("GET", url: url, body: nil as BulkIDs?))
     }
 
     func tags() async throws -> [ImmichTag] {
@@ -100,33 +121,61 @@ struct ImmichClient: Sendable {
 
     /// Union of the assets carrying each tag. One request per tag, in parallel:
     /// Immich's AND/OR semantics for several `tagIds` aren't worth guessing at.
-    /// EXIF is skipped because only the IDs are wanted and the result can be
-    /// the whole library.
-    func assetIDs(withAnyTagID tagIDs: [String]) async throws -> Set<String> {
+    /// Decodes only asset IDs to avoid allocating tens of thousands of full
+    /// `ImmichAsset` structs when seeding badges on large libraries.
+    func assetIDs(withAnyTagID tagIDs: [String], albumIDs: [String]? = nil,
+                  isNotInAlbum: Bool? = nil) async throws -> Set<String> {
         guard !tagIDs.isEmpty else { return [] }
-        return try await withThrowingTaskGroup(of: [ImmichAsset].self) { group in
+        return try await withThrowingTaskGroup(of: Set<String>.self) { group in
             for tagID in tagIDs {
                 group.addTask {
-                    try await fetchAssets(albumIDs: nil, tagIDs: [tagID], order: "desc", limit: .max,
-                                          withExif: false)
+                    try await fetchAssetIDs(albumIDs: albumIDs, tagIDs: [tagID], isNotInAlbum: isNotInAlbum)
                 }
             }
             var result: Set<String> = []
-            for try await assets in group { result.formUnion(assets.map(\.id)) }
+            for try await ids in group { result.formUnion(ids) }
             return result
         }
     }
 
-    /// Shared paging loop: fixed page size, follow `nextPage`, trim to `limit`.
+    /// Lightweight ID-only paged search for badge seeding (culled tags &
+    /// destination album membership), skipping full `ImmichAsset` decoding.
+    func fetchAssetIDs(albumIDs: [String]?, tagIDs: [String]?,
+                       isNotInAlbum: Bool? = nil) async throws -> Set<String> {
+        var ids: Set<String> = []
+        var page = 1
+        while true {
+            try Task.checkCancellation()
+            let body = SearchRequest(albumIds: albumIDs, isNotInAlbum: isNotInAlbum, order: "desc",
+                                     page: page, size: Self.pageSize, tagIds: tagIDs,
+                                     trashedAfter: nil, type: nil, visibility: nil,
+                                     withDeleted: nil, withExif: false)
+            let result: IDOnlySearchResult = try await decode(send("POST", "search/metadata", body: body))
+            for item in result.assets.items { ids.insert(item.id) }
+            guard let next = result.assets.nextPage, let nextPage = Int(next), nextPage > page else { break }
+            page = nextPage
+            await Task.yield()
+        }
+        return ids
+    }
+
+    /// Shared paging loop: fixed page size, follow `nextPage`, deduplicate
+    /// across offset-shifted pages, and trim to `limit`.
     private func pagedSearch(limit: Int, include: (ImmichAsset) -> Bool = { _ in true },
                              page fetch: (Int) async throws -> SearchResult) async throws -> [ImmichAsset] {
         var assets: [ImmichAsset] = []
+        var seen: Set<String> = []
         var page = 1
         while assets.count < limit {
+            try Task.checkCancellation()
             let result = try await fetch(page)
-            assets += result.assets.items.lazy.filter(include).prefix(limit - assets.count)
+            for item in result.assets.items where seen.insert(item.id).inserted && include(item) {
+                assets.append(item)
+                if assets.count >= limit { break }
+            }
             guard assets.count < limit,
-                  let next = result.assets.nextPage, let nextPage = Int(next) else { break }
+                  let next = result.assets.nextPage, let nextPage = Int(next),
+                  nextPage > page else { break }
             page = nextPage
         }
         return assets
@@ -138,13 +187,7 @@ struct ImmichClient: Sendable {
 
     func trashStatistics() async throws -> AssetStats {
         let url = apiURL("assets/statistics").appending(queryItems: [URLQueryItem(name: "isTrashed", value: "true")])
-        var request = URLRequest(url: url)
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw ImmichError.badResponse
-        }
-        return try decode(data)
+        return try await decode(send("GET", url: url, body: nil as BulkIDs?))
     }
 
     /// CLIP-ranked smart search; returns up to `limit` best matches.
@@ -205,15 +248,16 @@ struct ImmichClient: Sendable {
     }
 
     /// Whether the server still has this asset. A permanently deleted asset
-    /// answers 400 here, while one that merely lacks a generated preview
+    /// answers 400 or 404 here, while one that merely lacks a generated preview
     /// answers 200 — which is the only reliable way to tell them apart.
-    /// Network failures report `true` so a hiccup never discards a good asset.
+    /// Network and transient server errors (5xx, 429, auth) report `true` so a
+    /// hiccup never discards a healthy asset.
     func assetExists(id: String) async -> Bool {
         var request = URLRequest(url: apiURL("assets/\(id)"))
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         guard let (_, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else { return true }
-        return (200..<300).contains(http.statusCode)
+        return http.statusCode != 400 && http.statusCode != 404
     }
 
     /// One asset by ID, or nil if the server no longer has it.
@@ -244,7 +288,12 @@ struct ImmichClient: Sendable {
     }
 
     private func send(_ method: String, _ path: String, body: (some Encodable)?) async throws -> Data {
-        var request = URLRequest(url: apiURL(path))
+        try await send(method, url: apiURL(path), body: body)
+    }
+
+    /// For URLs with a query: `apiURL(_:)` would percent-encode a `?` in a path.
+    private func send(_ method: String, url: URL, body: (some Encodable)?) async throws -> Data {
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -272,7 +321,30 @@ struct ImmichClient: Sendable {
     // MARK: Request/response DTOs
 
     private struct PingResponse: Decodable { let res: String }
-    private struct ErrorResponse: Decodable { let message: String? }
+    private struct IDOnlySearchResult: Decodable {
+        struct Page: Decodable {
+            struct Item: Decodable { let id: String }
+            let items: [Item]
+            let nextPage: String?
+        }
+        let assets: Page
+    }
+    private struct ErrorResponse: Decodable {
+        let message: String?
+
+        private enum CodingKeys: String, CodingKey { case message }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if let single = try? container.decode(String.self, forKey: .message) {
+                message = single
+            } else if let list = try? container.decode([String].self, forKey: .message) {
+                message = list.joined(separator: "; ")
+            } else {
+                message = nil
+            }
+        }
+    }
     private struct BulkIDs: Encodable { let ids: [String] }
     private struct TrashRequest: Encodable {
         let ids: [String]

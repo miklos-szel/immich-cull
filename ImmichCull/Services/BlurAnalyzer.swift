@@ -2,9 +2,10 @@ import UIKit
 
 enum BlurAnalyzer {
     /// Sharpness as the variance of a 4-neighbour Laplacian over a small
-    /// grayscale render. Lower values mean blurrier images.
-    static func sharpnessScore(of image: UIImage) -> Double {
-        guard let cgImage = image.cgImage else { return 0 }
+    /// grayscale render. Lower values mean blurrier images; `nil` when the
+    /// image cannot be decoded into a raster buffer.
+    static func sharpnessScore(of image: UIImage) -> Double? {
+        guard let cgImage = image.cgImage else { return nil }
         let maxSide = 160.0
         let scale = min(1, maxSide / Double(max(cgImage.width, cgImage.height)))
         let width = max(3, Int(Double(cgImage.width) * scale))
@@ -22,7 +23,7 @@ enum BlurAnalyzer {
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard drawn else { return 0 }
+        guard drawn else { return nil }
 
         var sum = 0.0
         var sumOfSquares = 0.0

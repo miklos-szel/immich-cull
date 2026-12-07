@@ -15,10 +15,11 @@ struct AssetStateBadgesView: View {
                 if state.isChecked {
                     if compact {
                         Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
                     } else {
-                        Text("Culled")
+                        Label("Culled", systemImage: "checkmark.seal.fill")
                             .font(.caption.weight(.semibold))
-                            .textCase(.uppercase)
+                            .foregroundStyle(.green)
                     }
                 }
                 if state.isFavorite {
@@ -27,6 +28,7 @@ struct AssetStateBadgesView: View {
                 }
                 if state.isInDestinationAlbum {
                     Image(systemName: "checkmark.rectangle.stack.fill")
+                        .foregroundStyle(.blue)
                 }
             }
             .font(compact ? .caption2 : .caption)

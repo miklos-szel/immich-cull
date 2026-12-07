@@ -26,7 +26,6 @@ struct ShortcutsSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding()
     }
 
     private func row(_ action: MacAction) -> some View {

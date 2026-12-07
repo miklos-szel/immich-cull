@@ -48,11 +48,13 @@ struct ConnectionView: View {
             }
 
             Button(action: connect) {
-                if isTesting {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text("Connect")
+                HStack(spacing: 6) {
+                    if isTesting {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(isTesting ? "Connecting…" : "Connect")
                 }
+                .frame(minWidth: 110)
             }
             .keyboardShortcut(.defaultAction)
             .disabled(isTesting || !canConnect)
@@ -67,7 +69,8 @@ struct ConnectionView: View {
     }
 
     private var canConnect: Bool {
-        !urlText.trimmingCharacters(in: .whitespaces).isEmpty && !keyText.isEmpty
+        !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func isSuccess(_ status: Status) -> Bool {
@@ -83,6 +86,7 @@ struct ConnectionView: View {
 
     private func connect() {
         let normalized = normalizedURLString(urlText)
+        let trimmedKey = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: normalized), url.scheme != nil, url.host() != nil else {
             status = .failure("That doesn't look like a valid URL.")
             return
@@ -96,12 +100,12 @@ struct ConnectionView: View {
                 status = .failure("Couldn't reach the server. Check the address and that Immich is running.")
                 return
             }
-            let client = ImmichClient(serverURL: url, apiKey: keyText)
+            let client = ImmichClient(serverURL: url, apiKey: trimmedKey)
             do {
                 let user = try await client.currentUser()
                 // Commit only after a verified round-trip.
                 settings.serverURLString = normalized
-                settings.apiKey = keyText
+                settings.apiKey = trimmedKey
                 isTesting = false
                 status = .success("Connected as \(user.name).")
             } catch {
@@ -113,7 +117,7 @@ struct ConnectionView: View {
 
     private func normalizedURLString(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasSuffix("/") { trimmed = String(trimmed.dropLast()) }
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
         if !trimmed.contains("://") { trimmed = "http://" + trimmed }
         return trimmed
     }

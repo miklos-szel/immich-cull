@@ -19,6 +19,7 @@ struct CullView: View {
     @State private var session: CullSession?
     @State private var isShowingTrashBin = false
     @State private var isShowingGrid = false
+    @State private var isShowingInfo = false
     /// Items that were already in the Immich bin before this session; the
     /// badge adds this session's own trashed count on top, so it updates
     /// instantly instead of waiting on a server statistics round-trip.
@@ -49,8 +50,17 @@ struct CullView: View {
                             }
                         }
                         .foregroundStyle(.primary)
+                        .disabled(isClosing || session?.phase != .active)
                         .accessibilityLabel("\(selection.title), browse all photos")
                         .accessibilityIdentifier("albumTitleButton")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if let session, session.current != nil {
+                            Button("Photo Info", systemImage: "info.circle") {
+                                isShowingInfo = true
+                            }
+                            .disabled(isClosing)
+                        }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         if let session {
@@ -61,19 +71,22 @@ struct CullView: View {
                                 setOffersCulled: setOffersCulled,
                                 isUpdatingCulled: session.isLoadingCulled
                             )
+                            .disabled(isClosing)
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         TrashBinToolbarButton(count: trashCount, action: showTrashBin)
+                            .disabled(isClosing)
                     }
                 }
                 .overlay(alignment: .top) {
                     if let session, let message = session.errorMessage {
                         ErrorBannerView(message: message) {
-                            session.errorMessage = nil
+                            withAnimation { session.errorMessage = nil }
                         }
                     }
                 }
+                .animation(.default, value: session?.errorMessage)
                 .safeAreaInset(edge: .bottom) {
                     if session?.isSearchingPhotoLibrary == true {
                         PhotoLibrarySearchNoticeView()
@@ -97,6 +110,12 @@ struct CullView: View {
         .sheet(isPresented: $isShowingGrid) {
             if let session, let client = settings.client {
                 CullGridView(session: session, client: client, title: selection.title)
+            }
+        }
+        .sheet(isPresented: $isShowingInfo) {
+            if let asset = session?.current, let client = settings.client {
+                AssetInfoSheetView(asset: asset, client: client)
+                    .presentationDetents([.medium, .large])
             }
         }
         .task { await startSession() }
@@ -129,7 +148,12 @@ struct CullView: View {
                 // so an early exit gets it too and "Undo Last" can't outrun it.
                 CullSummaryView(session: session, done: close)
             case .active:
-                CullDeckView(session: session, client: client)
+                CullDeckView(
+                    session: session,
+                    client: client,
+                    isVideoPaused: isShowingGrid || isShowingTrashBin || isShowingInfo || isClosing
+                )
+                .disabled(isClosing)
             }
         } else {
             ProgressView()
@@ -145,14 +169,19 @@ struct CullView: View {
     }
 
     private func retry() {
-        Task { await session?.start() }
+        // Same start photo: a retry must not open the run somewhere else.
+        Task { await session?.start(focusAssetID: startAssetID) }
     }
 
     /// Applies to this run at once, and — like the Settings switch it mirrors —
     /// is remembered for the next one.
     private func setOffersCulled(_ offered: Bool) {
-        settings.reOfferChecked = offered
-        Task { await session?.setOffersCulled(offered) }
+        Task {
+            guard let session else { return }
+            await session.setOffersCulled(offered)
+            // What the run actually applied: a failed fetch leaves it off.
+            settings.reOfferChecked = session.offersCulled
+        }
     }
 
     private func showTrashBin() {

@@ -80,26 +80,26 @@ private struct DragContainerHeightKey: PreferenceKey {
     }
 }
 
-/// Drives edge auto-scroll off a display link. Not actor-isolated on purpose:
-/// `CADisplayLink` fires on the main run loop, so every access here is already
-/// on the main thread, and staying a plain `NSObject` avoids `@objc`/isolation
-/// friction on the selector.
+/// Drives edge auto-scroll off a display link on the main run loop.
+@MainActor
 final class DragAutoScroller: NSObject {
     weak var scrollView: UIScrollView?
     /// Called after each scroll step so the caller can re-paint at the last
     /// finger location against the rows that just came into view.
     var onScroll: (() -> Void)?
 
-    /// Points per frame; positive scrolls down, negative up, zero stops.
+    /// Points per second; positive scrolls down, negative up, zero stops.
     private var velocity: CGFloat = 0
     private var link: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
 
     func setVelocity(_ newValue: CGFloat) {
         velocity = newValue
         if newValue == 0 {
             stop()
         } else if link == nil {
-            let link = CADisplayLink(target: self, selector: #selector(step))
+            lastTimestamp = 0
+            let link = CADisplayLink(target: self, selector: #selector(step(_:)))
             link.add(to: .main, forMode: .common)
             self.link = link
         }
@@ -107,19 +107,58 @@ final class DragAutoScroller: NSObject {
 
     func stop() {
         velocity = 0
+        lastTimestamp = 0
         link?.invalidate()
         link = nil
     }
 
-    @objc private func step() {
+    @objc private func step(_ link: CADisplayLink) {
         guard let scrollView, velocity != 0 else { return }
+        let dt: CGFloat
+        if lastTimestamp == 0 {
+            dt = 1.0 / 60.0
+        } else {
+            dt = min(CGFloat(link.timestamp - lastTimestamp), 1.0 / 20.0)
+        }
+        lastTimestamp = link.timestamp
+
         let minY = -scrollView.adjustedContentInset.top
         let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height
                        + scrollView.adjustedContentInset.bottom)
-        let target = min(max(minY, scrollView.contentOffset.y + velocity), maxY)
+        let target = min(max(minY, scrollView.contentOffset.y + velocity * dt), maxY)
         guard target != scrollView.contentOffset.y else { return }
         scrollView.contentOffset.y = target
         onScroll?()
+    }
+}
+
+/// Non-observable reference storage for geometry and drag tracking so scroll
+/// preference updates never invalidate SwiftUI view bodies.
+@MainActor
+private final class DragSelectionStore {
+    var frames: [String: CGRect] = [:]
+    var containerHeight: CGFloat = 0
+    var lastLocation: CGPoint = .zero
+    var paintMode: Bool?
+    var anchorIndex: Int?
+    var paintedRange: ClosedRange<Int>?
+    /// Pre-drag selection state of cells touched during this gesture so
+    /// shrinking the drag restores their original state rather than inverting.
+    var originalSelection: [String: Bool] = [:]
+    var idToIndex: [String: Int] = [:]
+    var cachedIDs: [String] = []
+
+    func updateIndexMap(for ids: [String]) {
+        guard ids != cachedIDs else { return }
+        cachedIDs = ids
+        idToIndex = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+    }
+
+    func resetDrag() {
+        paintMode = nil
+        anchorIndex = nil
+        paintedRange = nil
+        originalSelection.removeAll(keepingCapacity: true)
     }
 }
 
@@ -131,28 +170,17 @@ private struct DragSelectionModifier: ViewModifier {
     let onPaint: (String, Bool) -> Void
 
     /// Distance from an edge at which auto-scroll kicks in, and the top speed
-    /// (points per frame) reached at the very edge.
+    /// (points per second) reached at the very edge (840 pt/s = 14 pt/frame @ 60Hz).
     private static let edgeBand: CGFloat = 90
-    private static let maxSpeed: CGFloat = 14
+    private static let maxSpeedPerSecond: CGFloat = 840
 
-    @State private var frames: [String: CGRect] = [:]
-    @State private var containerHeight: CGFloat = 0
-    /// Last finger location, in the container's coordinate space, so a display
-    /// link tick can re-paint there while the finger holds still at an edge.
-    @State private var lastLocation: CGPoint = .zero
+    @State private var store = DragSelectionStore()
     @State private var scroller = DragAutoScroller()
-    /// Whether this drag is selecting or deselecting — decided by the cell the
-    /// press landed on, then applied to the whole range behind it.
-    @State private var paintMode: Bool?
-    /// Where the drag started, in `ids` order. The range always runs from here.
-    @State private var anchorIndex: Int?
-    /// What the range covered last time, so shrinking the drag can undo the
-    /// part that's no longer covered.
-    @State private var paintedRange: ClosedRange<Int>?
     @State private var feedback = 0
-    /// Set the moment the press is recognised, while the finger is still
-    /// stationary, so the container stops panning before the drag begins.
-    @State private var isPainting = false
+    /// `@GestureState` guarantees reset to `false` even when iOS cancels the
+    /// gesture (incoming call, notification, edge swipe), preventing permanent
+    /// scroll lock.
+    @GestureState private var isPainting = false
 
     func body(content: Content) -> some View {
         content
@@ -160,7 +188,7 @@ private struct DragSelectionModifier: ViewModifier {
             // view being disabled mid-touch once its pan is already
             // tracking, so the lock never worked. The gesture below keeps
             // the touch away from the scroll view instead.
-            .coordinateSpace(name: DragSelection.coordinateSpace)
+            .coordinateSpace(.named(DragSelection.coordinateSpace))
             // Pins the grid for the duration of a paint drag. This is what
             // `.scrollDisabled` could not do — see ScrollPanDisabler. When
             // auto-scroll is on, it also hands us the scroll view to drive.
@@ -175,17 +203,28 @@ private struct DragSelectionModifier: ViewModifier {
                     Color.clear.preference(key: DragContainerHeightKey.self, value: proxy.size.height)
                 }
             }
-            .onPreferenceChange(DragContainerHeightKey.self) { containerHeight = $0 }
+            .onPreferenceChange(DragContainerHeightKey.self) { store.containerHeight = $0 }
             .onAppear {
+                store.updateIndexMap(for: ids)
                 // Re-paint at the held location as new rows scroll under it.
-                scroller.onScroll = { extendSelection(to: lastLocation) }
+                scroller.onScroll = { extendSelection(to: store.lastLocation) }
+            }
+            .onChange(of: ids) { _, newIDs in
+                store.updateIndexMap(for: newIDs)
+            }
+            .onChange(of: isPainting) { _, painting in
+                if !painting {
+                    scroller.stop()
+                    store.resetDrag()
+                }
             }
             .onDisappear {
                 // The display link outlives the view otherwise — `onEnded` isn't
                 // guaranteed to fire if the drag is interrupted by dismissal.
                 scroller.stop()
+                store.resetDrag()
             }
-            .onPreferenceChange(DragSelectionFrameKey.self) { frames = $0 }
+            .onPreferenceChange(DragSelectionFrameKey.self) { store.frames = $0 }
             // Stays `simultaneousGesture` so taps still reach the cells' own
             // buttons; `highPriorityGesture` would pin the grid too, but it
             // swallows every tap. The pan recognizer above does the pinning.
@@ -199,14 +238,18 @@ private struct DragSelectionModifier: ViewModifier {
                 minimumDistance: 0,
                 coordinateSpace: .named(DragSelection.coordinateSpace)
             ))
+            .updating($isPainting) { value, state, _ in
+                if case .second = value {
+                    state = true
+                }
+            }
             .onChanged { value in
                 // `.second` means the press was held long enough. Lock scrolling
                 // here, while the finger is still stationary — the drag hasn't
                 // reported a location yet (`nil`), so there's nothing to paint.
                 guard case .second(_, let drag) = value else { return }
-                isPainting = true
                 if let drag {
-                    lastLocation = drag.location
+                    store.lastLocation = drag.location
                     extendSelection(to: drag.location)
                     updateAutoScroll(for: drag.location)
                 }
@@ -217,49 +260,56 @@ private struct DragSelectionModifier: ViewModifier {
                     extendSelection(to: drag.location)
                 }
                 scroller.stop()
-                isPainting = false
-                paintMode = nil
-                anchorIndex = nil
-                paintedRange = nil
+                store.resetDrag()
             }
     }
 
     // MARK: - Painting
 
     private func extendSelection(to location: CGPoint) {
-        guard let index = index(at: location) else { return }
+        store.updateIndexMap(for: ids)
+        guard let index = index(at: location), ids.indices.contains(index) else { return }
 
-        guard let anchorIndex, let paintMode else {
+        guard let anchorIndex = store.anchorIndex, let paintMode = store.paintMode else {
             // First cell decides the direction: land on an unselected photo and
             // the drag selects, land on a selected one and it clears.
-            let mode = !isSelected(ids[index])
-            self.anchorIndex = index
-            self.paintMode = mode
+            let initial = isSelected(ids[index])
+            let mode = !initial
+            store.originalSelection[ids[index]] = initial
+            store.anchorIndex = index
+            store.paintMode = mode
             apply(mode, to: index...index)
-            paintedRange = index...index
+            store.paintedRange = index...index
             feedback += 1
             return
         }
 
-        let range = min(anchorIndex, index)...max(anchorIndex, index)
-        guard range != paintedRange else { return }
+        let clampedAnchor = min(anchorIndex, ids.count - 1)
+        let range = min(clampedAnchor, index)...max(clampedAnchor, index)
+        guard range != store.paintedRange else { return }
 
         // Anything the drag no longer covers goes back to how it started.
-        if let paintedRange {
-            for i in paintedRange where !range.contains(i) {
-                onPaint(ids[i], !paintMode)
+        if let paintedRange = store.paintedRange {
+            for i in paintedRange where !range.contains(i) && ids.indices.contains(i) {
+                let id = ids[i]
+                let original = store.originalSelection[id] ?? !paintMode
+                onPaint(id, original)
             }
         }
-        // The whole range every time, not just the newly-entered part: painting
-        // is idempotent, and re-applying it means a cell that was missed once
-        // can't stay missed for the rest of the drag.
+        // Snapshot pre-drag state for newly entered cells before painting.
+        for i in range where ids.indices.contains(i) {
+            let id = ids[i]
+            if store.originalSelection[id] == nil {
+                store.originalSelection[id] = isSelected(id)
+            }
+        }
         apply(paintMode, to: range)
-        paintedRange = range
+        store.paintedRange = range
         feedback += 1
     }
 
     private func apply(_ mode: Bool, to range: ClosedRange<Int>) {
-        for i in range {
+        for i in range where ids.indices.contains(i) {
             onPaint(ids[i], mode)
         }
     }
@@ -267,14 +317,14 @@ private struct DragSelectionModifier: ViewModifier {
     /// Sets the auto-scroll speed from how deep the finger is into the top or
     /// bottom edge band. Zero (and stop) anywhere in the middle.
     private func updateAutoScroll(for location: CGPoint) {
-        guard autoScroll, containerHeight > 0 else { return }
+        guard autoScroll, store.containerHeight > 0 else { return }
         let band = Self.edgeBand
         let velocity: CGFloat
         if location.y < band {
             // Deeper past the edge → faster; ramps 0…1 across the band.
-            velocity = -Self.maxSpeed * min(1, (band - location.y) / band)
-        } else if location.y > containerHeight - band {
-            velocity = Self.maxSpeed * min(1, (location.y - (containerHeight - band)) / band)
+            velocity = -Self.maxSpeedPerSecond * min(1, (band - location.y) / band)
+        } else if location.y > store.containerHeight - band {
+            velocity = Self.maxSpeedPerSecond * min(1, (location.y - (store.containerHeight - band)) / band)
         } else {
             velocity = 0
         }
@@ -287,8 +337,8 @@ private struct DragSelectionModifier: ViewModifier {
     /// which is how a press on the first cell could anchor on its neighbour.
     private func index(at location: CGPoint) -> Int? {
         var best: (index: Int, distance: CGFloat)?
-        for (id, frame) in frames {
-            guard let index = ids.firstIndex(of: id) else { continue }
+        for (id, frame) in store.frames {
+            guard let index = store.idToIndex[id] else { continue }
             let dx = location.x - frame.midX
             let dy = location.y - frame.midY
             let distance = (dx * dx) + (dy * dy)

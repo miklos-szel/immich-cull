@@ -18,6 +18,7 @@ struct GestureLegendView: View {
             }
         }
         .imageScale(.small)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(legendDescription)
     }
 

@@ -30,7 +30,7 @@ enum LocalNetwork {
                 network = interface.address & mask24
                 broadcast = network | ~mask24
             }
-            guard broadcast > network + 1 else { continue }
+            guard broadcast > network, broadcast - network > 1 else { continue }
 
             for value in (network + 1)..<broadcast where value != interface.address {
                 let host = ipv4String(value)
@@ -55,11 +55,16 @@ enum LocalNetwork {
             let interface = current.pointee
             pointer = interface.ifa_next
 
+            let flags = Int32(interface.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0 else { continue }
+
             let name = String(cString: interface.ifa_name)
             guard name.hasPrefix("en"),
                   let address = ipv4Value(interface.ifa_addr),
                   let netmask = ipv4Value(interface.ifa_netmask),
-                  netmask != 0 else { continue }
+                  netmask != 0,
+                  // Skip link-local 169.254.0.0/16 (APIPA) interfaces.
+                  (address & 0xFFFF_0000) != 0xA9FE_0000 else { continue }
             result.append(Interface(address: address, netmask: netmask))
         }
         return result

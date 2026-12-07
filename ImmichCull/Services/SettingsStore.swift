@@ -28,14 +28,23 @@ final class SettingsStore {
         static let swipeRight = "swipeRightAction"
         // macOS-only additions; ignored by the iOS app.
         static let thumbnailSize = "thumbnailSize"
+        static let similarPreviewSize = "similarPreviewSize"
         static let keyBindings = "keyBindings"
     }
 
+    @ObservationIgnored private var cachedClient: (url: URL, apiKey: String, client: ImmichClient)?
+
     var serverURLString: String {
-        didSet { UserDefaults.standard.set(serverURLString, forKey: Keys.serverURL) }
+        didSet {
+            cachedClient = nil
+            UserDefaults.standard.set(serverURLString, forKey: Keys.serverURL)
+        }
     }
     var apiKey: String {
-        didSet { KeychainStore.set(apiKey, for: Keys.apiKey) }
+        didSet {
+            cachedClient = nil
+            KeychainStore.set(apiKey, for: Keys.apiKey)
+        }
     }
     var order: CullOrder {
         didSet { UserDefaults.standard.set(order.rawValue, forKey: Keys.order) }
@@ -115,6 +124,11 @@ final class SettingsStore {
         didSet { UserDefaults.standard.set(thumbnailSize, forKey: Keys.thumbnailSize) }
     }
 
+    /// macOS-only: the card width in the Similar Photos / Duplicates picker.
+    var similarPreviewSize: Double {
+        didSet { UserDefaults.standard.set(similarPreviewSize, forKey: Keys.similarPreviewSize) }
+    }
+
     /// macOS keyboard bindings, keyed by action id (see the mac target's
     /// `MacAction`). Persisted as JSON. Empty means "use the built-in defaults",
     /// which the macOS target fills in on launch.
@@ -133,6 +147,7 @@ final class SettingsStore {
             Keys.includePhotos: true,
             Keys.includeVideos: true,
             Keys.thumbnailSize: 140.0,
+            Keys.similarPreviewSize: 260.0,
         ])
 
         // UI tests pass this flag to start from a clean slate.
@@ -161,6 +176,7 @@ final class SettingsStore {
         swipeLeftAction = SwipeAction(rawValue: defaults.string(forKey: Keys.swipeLeft) ?? "") ?? .nextImage
         swipeRightAction = SwipeAction(rawValue: defaults.string(forKey: Keys.swipeRight) ?? "") ?? .previousImage
         thumbnailSize = defaults.double(forKey: Keys.thumbnailSize)
+        similarPreviewSize = defaults.double(forKey: Keys.similarPreviewSize)
         if let data = defaults.data(forKey: Keys.keyBindings),
            let decoded = try? JSONDecoder().decode([String: CullShortcut].self, from: data) {
             keyBindings = decoded
@@ -222,7 +238,8 @@ final class SettingsStore {
     var serverURL: URL? {
         let trimmed = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let normalized = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+        var normalized = trimmed
+        while normalized.hasSuffix("/") { normalized.removeLast() }
         guard let url = URL(string: normalized), url.scheme != nil, url.host() != nil else { return nil }
         return url
     }
@@ -233,7 +250,12 @@ final class SettingsStore {
 
     var client: ImmichClient? {
         guard let serverURL, !apiKey.isEmpty else { return nil }
-        return ImmichClient(serverURL: serverURL, apiKey: apiKey)
+        if let cached = cachedClient, cached.url == serverURL, cached.apiKey == apiKey {
+            return cached.client
+        }
+        let created = ImmichClient(serverURL: serverURL, apiKey: apiKey)
+        cachedClient = (serverURL, apiKey, created)
+        return created
     }
 
     func signOut() {

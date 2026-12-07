@@ -1,7 +1,9 @@
 import SwiftUI
+import AppKit
 
 /// Browses the Immich trash: restore assets, or permanently delete them (which
 /// also removes the matching local Photos item, per the app-wide rule).
+/// Supports Photos-style click, ⌘-click, ⇧-click range selection, ⌘A, and ⌫.
 struct TrashBinMacView: View {
     let client: ImmichClient
     /// Reports which assets left the bin and whether they were restored (vs.
@@ -13,22 +15,41 @@ struct TrashBinMacView: View {
 
     @State private var assets: [ImmichAsset] = []
     @State private var selectedIDs: Set<String> = []
+    @State private var anchorID: String?
     @State private var phase: Phase = .loading
     @State private var confirmDelete = false
     @State private var actionError: String?
+    @State private var isWorking = false
     @State private var isSearchingPhotoLibrary = false
+    @FocusState private var gridFocused: Bool
 
     private enum Phase: Equatable { case loading, loaded, empty, failed(String) }
+    private static let loadLimit = 1000
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if isSearchingPhotoLibrary {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Finding these photos in your Photos library…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.bar)
+            }
             Divider()
             content
         }
         .task { await load() }
+        .onChange(of: confirmDelete) { _, shown in
+            if !shown { gridFocused = true }
+        }
         .alert("Something went wrong", isPresented: Binding(
-            get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+            get: { actionError != nil }, set: { if !$0 { actionError = nil; gridFocused = true } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(actionError ?? "")
@@ -39,11 +60,18 @@ struct TrashBinMacView: View {
         } message: {
             Text("This can't be undone. Matching photos are also removed from this Mac's Photos library.")
         }
+        .interactiveDismissDisabled(isWorking)
     }
 
     private var header: some View {
         HStack {
-            Text("Trash").font(.headline)
+            Text("Immich Trash").font(.headline)
+            if !selectedIDs.isEmpty {
+                Text("(\(selectedIDs.count) selected)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
             Spacer()
             if !assets.isEmpty {
                 Button(selectedIDs.count == assets.count ? "Deselect All" : "Select All") {
@@ -64,19 +92,7 @@ struct TrashBinMacView: View {
             }
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
         }
-        .overlay {
-            if isSearchingPhotoLibrary {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Finding these photos in your Photos library…")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        // A delete is mid-flight while the library search runs; a second
-        // Delete would start another.
-        .disabled(isSearchingPhotoLibrary)
+        .disabled(isWorking)
         .padding(12)
     }
 
@@ -92,8 +108,8 @@ struct TrashBinMacView: View {
                 Button("Retry") { Task { await load() } }
             }
         case .empty:
-            ContentUnavailableView("Trash is empty", systemImage: "trash",
-                                   description: Text("Assets you trash while culling show up here."))
+            ContentUnavailableView("Trash is empty", systemImage: "trash.slash",
+                                   description: Text("Items you trash while culling show up here."))
         case .loaded:
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: settings.thumbnailSize), spacing: 6)], spacing: 6) {
@@ -105,21 +121,60 @@ struct TrashBinMacView: View {
                             state: AssetCullState(),
                             isSelected: selectedIDs.contains(asset.id),
                             isCursor: false)
-                        .onTapGesture { toggle(asset.id) }
+                        .onTapGesture { handleClick(asset.id) }
                     }
                 }
                 .padding(8)
+                if assets.count >= Self.loadLimit {
+                    Text("Showing the most recent \(Self.loadLimit.formatted()) trashed items.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 10)
+                }
             }
+            .focusable()
+            .focusEffectDisabled()
+            .focused($gridFocused)
+            .onAppear { gridFocused = true }
+            .onKeyPress(phases: .down) { handleKey($0) }
         }
     }
 
     private var deletePrompt: String {
-        selectedIDs.count == 1 ? "Permanently delete 1 asset?"
-                               : "Permanently delete \(selectedIDs.count) assets?"
+        String(localized: "Permanently delete ^[\(selectedIDs.count) item](inflect: true)?")
     }
 
-    private func toggle(_ id: String) {
+    private func handleClick(_ id: String) {
+        guard !isWorking else { return }
+        gridFocused = true
+        let mods = NSEvent.modifierFlags
+        if mods.contains(.shift), let anchor = anchorID {
+            let ids = assets.map(\.id)
+            if let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: id) {
+                let range = a <= b ? a...b : b...a
+                selectedIDs.formUnion(ids[range])
+                return
+            }
+        }
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+        anchorID = id
+    }
+
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isWorking else { return .handled }
+        if settings.matches(press, .selectAll) {
+            selectedIDs = Set(assets.map(\.id))
+            return .handled
+        }
+        if (press.key == .delete || press.key == .deleteForward), !selectedIDs.isEmpty {
+            confirmDelete = true
+            return .handled
+        }
+        if press.key == .escape, !selectedIDs.isEmpty {
+            selectedIDs = []
+            return .handled
+        }
+        return .ignored
     }
 
     // MARK: Actions
@@ -127,16 +182,21 @@ struct TrashBinMacView: View {
     private func load() async {
         phase = .loading
         do {
-            assets = try await client.trashedAssets()
+            assets = try await client.trashedAssets(limit: Self.loadLimit)
             phase = assets.isEmpty ? .empty : .loaded
+        } catch is CancellationError {
+            return
         } catch {
             phase = .failed(error.localizedDescription)
         }
     }
 
     private func restore() async {
+        guard !isWorking else { return }
         let targets = assets.filter { selectedIDs.contains($0.id) }
         guard !targets.isEmpty else { return }
+        isWorking = true
+        defer { isWorking = false }
         do {
             try await client.restoreAssets(ids: targets.idsIncludingLivePhotoPairs)
             finish(removing: Set(targets.map(\.id)), restored: true)
@@ -146,8 +206,14 @@ struct TrashBinMacView: View {
     }
 
     private func permanentlyDelete() async {
+        guard !isWorking else { return }
         let targets = assets.filter { selectedIDs.contains($0.id) }
         guard !targets.isEmpty else { return }
+        isWorking = true
+        defer {
+            isWorking = false
+            isSearchingPhotoLibrary = false
+        }
         do {
             // Local copies go first, the same as on iOS — see TrashPurger.
             let localCopiesRemain = try await TrashPurger.permanentlyDelete(targets, client: client) { searching in
@@ -158,7 +224,6 @@ struct TrashBinMacView: View {
                 actionError = String(localized: "Deleted from Immich, but the copies are still in this Mac's Photos library. If they are backed up to Immich again, they will come back.")
             }
         } catch {
-            isSearchingPhotoLibrary = false
             actionError = error.localizedDescription
         }
     }

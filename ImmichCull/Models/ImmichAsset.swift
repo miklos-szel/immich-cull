@@ -23,18 +23,42 @@ struct ImmichAsset: Codable, Identifiable, Hashable, Sendable {
     /// wall-clock time mislabelled with a `Z`.
     let fileCreatedAt: String?
 
-    /// Immich sends ISO 8601 with fractional seconds, e.g. "2024-01-01T12:30:00.000Z".
+    /// Immich sends ISO 8601 with fractional seconds, e.g. "2024-01-01T12:30:00.000Z",
+    /// though some imports omit the fractional part.
     var takenAt: Date? {
-        try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(localDateTime)
+        Self.parseISO8601(localDateTime)
     }
 
     /// `fileCreatedAt` parsed; the instant to compare against `PHAsset.creationDate`.
     var createdAt: Date? {
-        guard let fileCreatedAt else { return nil }
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(fileCreatedAt) {
+        fileCreatedAt.flatMap(Self.parseISO8601)
+    }
+
+    /// Wall-clock camera date/time formatted in UTC, matching `localDateTime`
+    /// without shifting it by the viewing device's timezone offset.
+    private static let cameraDateTimeStyle = Date.FormatStyle(
+        date: .abbreviated, time: .shortened,
+        timeZone: TimeZone(identifier: "UTC") ?? .current
+    )
+
+    private static let cameraTimeWithSecondsStyle = Date.FormatStyle(
+        date: .omitted, time: .standard,
+        timeZone: TimeZone(identifier: "UTC") ?? .current
+    )
+
+    var formattedCameraDateTime: String? {
+        takenAt?.formatted(Self.cameraDateTimeStyle)
+    }
+
+    var formattedCameraTime: String? {
+        takenAt?.formatted(Self.cameraTimeWithSecondsStyle)
+    }
+
+    private static func parseISO8601(_ value: String) -> Date? {
+        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value) {
             return date
         }
-        return try? Date.ISO8601FormatStyle().parse(fileCreatedAt)
+        return try? Date.ISO8601FormatStyle().parse(value)
     }
 
     var isLivePhoto: Bool { livePhotoVideoId != nil }

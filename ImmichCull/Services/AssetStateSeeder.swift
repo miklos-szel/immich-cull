@@ -12,11 +12,14 @@ enum AssetStateSeeder {
     /// tag `value`. `alsoTagID` is folded in unconditionally: an asset this app
     /// marked must count as culled even if its tag isn't in the list.
     static func checkedIDs(client: ImmichClient, tagValues: [String],
-                           alsoTagID: String? = nil) async throws -> Set<String> {
+                           alsoTagID: String? = nil,
+                           albumIDs: [String]? = nil,
+                           isNotInAlbum: Bool? = nil) async throws -> Set<String> {
         let all = try await client.tags()
         var tagIDs = Set(all.filter { tagValues.contains($0.value) }.map(\.id))
         if let alsoTagID { tagIDs.insert(alsoTagID) }
-        return try await client.assetIDs(withAnyTagID: Array(tagIDs))
+        return try await client.assetIDs(withAnyTagID: Array(tagIDs), albumIDs: albumIDs,
+                                         isNotInAlbum: isNotInAlbum)
     }
 
     /// Members of `albumID`, uncapped: a cap here silently reports the rest of
@@ -24,9 +27,7 @@ enum AssetStateSeeder {
     /// swipe *add* what is already there.
     static func albumMemberIDs(client: ImmichClient, albumID: String) async throws -> Set<String> {
         guard !albumID.isEmpty else { return [] }
-        let members = try await client.fetchAssets(albumIDs: [albumID], tagIDs: nil, order: "desc",
-                                                   limit: .max, withExif: false)
-        return Set(members.map(\.id))
+        return try await client.fetchAssetIDs(albumIDs: [albumID], tagIDs: nil)
     }
 
     static func states(for assets: [ImmichAsset], checkedIDs: Set<String>,
@@ -44,9 +45,13 @@ enum AssetStateSeeder {
     /// failure: a badge missing information is better than no grid.
     @MainActor
     static func seed(_ assets: [ImmichAsset], client: ImmichClient,
-                     settings: SettingsStore) async -> [String: AssetCullState] {
-        async let checked = try? checkedIDs(client: client,
-                                            tagValues: settings.checkedTagNames + [settings.markTagName])
+                     settings: SettingsStore, selection: AlbumSelection? = nil) async -> [String: AssetCullState] {
+        async let checked = try? checkedIDs(
+            client: client,
+            tagValues: settings.checkedTagNames + [settings.markTagName],
+            albumIDs: selection?.albumIDs,
+            isNotInAlbum: selection?.isNotInAlbum == true ? true : nil
+        )
         async let members = try? albumMemberIDs(client: client, albumID: settings.destinationAlbumID)
         return states(for: assets, checkedIDs: await checked ?? [], albumMemberIDs: await members ?? [])
     }

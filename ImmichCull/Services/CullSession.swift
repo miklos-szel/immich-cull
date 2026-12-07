@@ -93,6 +93,11 @@ final class CullSession {
     private var undoSuppressed = false
     /// Trashed assets already handed to the local-library cleanup.
     private var cleanedIDs: Set<String> = []
+    /// Records whose forward server call failed, so a queued undo behind them
+    /// skips calling the server (and never re-applies a never-executed trash).
+    private var failedRecordIDs: Set<UUID> = []
+    /// Cached session counters, recomputed at the end of every `mutate {}`.
+    private(set) var counters = CullCounters()
     /// In-flight server work per asset, so an undo can never overtake the
     /// action it reverses (e.g. restore landing before the delete).
     private var pendingOperations: [String: PendingOperation] = [:]
@@ -121,19 +126,19 @@ final class CullSession {
     var reviewedCount: Int { reviewedIDs.count }
     var totalCount: Int { reviewedCount + queue.count }
 
-    /// What this session has done, derived from its state rather than counted
-    /// per swipe — see `CullCounters` for the drift that counting caused.
+    /// Recomputes session counters from state rather than counting per swipe —
+    /// see `CullCounters` for the drift that counting caused.
     /// Favourites and album additions are *net*: an asset counts when it ends
     /// the session favourited (or in the album) and didn't start that way.
-    var counters: CullCounters {
-        var counters = CullCounters(trashed: trashedAssets.count)
-        counters.skipped = lastAction.values.count { $0 == .skip }
+    private func computeCounters() -> CullCounters {
+        var result = CullCounters(trashed: trashedAssets.count)
+        result.skipped = lastAction.values.count { $0 == .skip }
         for (id, state) in assetStates {
             let initial = initialStates[id] ?? AssetCullState()
-            if state.isFavorite && !initial.isFavorite { counters.favorited += 1 }
-            if state.isInDestinationAlbum && !initial.isInDestinationAlbum { counters.savedToAlbum += 1 }
+            if state.isFavorite && !initial.isFavorite { result.favorited += 1 }
+            if state.isInDestinationAlbum && !initial.isInDestinationAlbum { result.savedToAlbum += 1 }
         }
-        return counters
+        return result
     }
 
     var trashedCount: Int { trashedAssets.count }
@@ -172,12 +177,22 @@ final class CullSession {
             let markTag = try await client.upsertTag(value: markTagName)
             checkedTag = markTag
 
-            // Fetched unconditionally, unlike the exclusion below: the "culled"
-            // badge needs to know which assets are already tagged even when
-            // they're being re-offered, which is the only time it's visible.
-            let checkedIDs = try await AssetStateSeeder.checkedIDs(client: client, tagValues: checkedTagNames,
-                                                                   alsoTagID: markTag.id)
-            await validateDestinationAlbum()
+            // Run independent startup lookups in parallel: checked tag IDs,
+            // destination-album validation, and destination-album membership.
+            async let checkedTask = AssetStateSeeder.checkedIDs(
+                client: client, tagValues: checkedTagNames, alsoTagID: markTag.id,
+                albumIDs: selection.albumIDs, isNotInAlbum: selection.isNotInAlbum ? true : nil
+            )
+            async let albumsList: [ImmichAlbum]? = hasDestinationAlbum ? (try? await client.albums()) : nil
+            async let membersTask: Set<String> = hasDestinationAlbum
+                ? ((try? await AssetStateSeeder.albumMemberIDs(client: client, albumID: destinationAlbumID)) ?? [])
+                : []
+
+            let checkedIDs = try await checkedTask
+            if let serverAlbums = await albumsList, !serverAlbums.contains(where: { $0.id == destinationAlbumID }) {
+                destinationAlbumID = ""
+                errorMessage = String(localized: "The destination album no longer exists on the server. Choose another in Settings.")
+            }
 
             culledAtLoad = checkedIDs
             self.focusAssetID = focusAssetID
@@ -192,7 +207,10 @@ final class CullSession {
             allAssets = assets
             loadOrder = Dictionary(uniqueKeysWithValues: assets.enumerated().map { ($1.id, $0) })
             queue = allAssets.filter(isOfferable)
-            await seedStates(checkedIDs: checkedIDs)
+            albumMemberIDs = hasDestinationAlbum ? await membersTask : []
+            assetStates = AssetStateSeeder.states(for: allAssets, checkedIDs: checkedIDs, albumMemberIDs: albumMemberIDs)
+            initialStates = assetStates
+            counters = computeCounters()
             phase = queue.isEmpty ? .finished : .active
             if let focusAssetID {
                 jump(toID: focusAssetID)
@@ -344,8 +362,14 @@ final class CullSession {
     private func loadCulledAssets() async throws {
         let known = Set(allAssets.map(\.id))
         let culled = culledAtLoad
+        let remaining = culled.subtracting(known).count
+        guard remaining > 0 else {
+            didFetchCulled = true
+            return
+        }
         let fetched = try await client.fetchAssets(
-            albumIDs: selection.albumIDs, tagIDs: nil, order: order.apiValue, limit: Self.maxAssets,
+            albumIDs: selection.albumIDs, tagIDs: nil, order: order.apiValue,
+            limit: min(Self.maxAssets, remaining),
             isNotInAlbum: selection.isNotInAlbum ? true : nil, visibility: "timeline"
         ) { asset in
             (asset.type == .image || asset.type == .video) && culled.contains(asset.id) && !known.contains(asset.id)
@@ -432,7 +456,7 @@ final class CullSession {
     }
 
     func undo() {
-        guard let record = undoStack.popLast() else { return }
+        guard canUndo, let record = undoStack.popLast() else { return }
         mutate {
             unapplyLocal(record)
             queue.insert(record.asset, at: 0)
@@ -466,6 +490,7 @@ final class CullSession {
             mutate(forget)
         } else {
             forget()
+            counters = computeCounters()
             assertConsistent()
         }
         serverRevision += 1
@@ -509,7 +534,9 @@ final class CullSession {
     private func mutate(_ change: () -> Void) {
         let before = counters
         change()
-        stats?.apply(counters - before)
+        let after = computeCounters()
+        counters = after
+        stats?.apply(after - before)
         assertConsistent()
     }
 
@@ -666,26 +693,49 @@ final class CullSession {
     /// goes back to the end of the queue to be dealt with again.
     private func rollBack(_ record: CullActionRecord, after error: Error) {
         let id = record.asset.id
+        failedRecordIDs.insert(record.id)
+        var returnedToQueue = false
         mutate {
             if let index = undoStack.lastIndex(where: { $0.id == record.id }) {
                 unapplyLocal(undoStack.remove(at: index))
                 requeue(record.asset)
+                returnedToQueue = true
             } else if record.kind == .trash, trashedAssets.contains(where: { $0.id == id }) {
                 // Its record was stepped over by a back-step, but it still
                 // counts as trashed here.
                 unapplyLocal(record)
                 requeue(record.asset)
+                returnedToQueue = true
             } else if queue.contains(where: { $0.id == id }), lastAction[id] == record.kind {
                 // Re-shown by a back-step with the failed action still applied.
                 revertState(record)
                 lastAction[id] = record.priorAction
+            } else if reviewedIDs.contains(id) {
+                // Back-stepped and re-acted upon before this earlier request failed:
+                // only undo the state flag this failed action had toggled.
+                if record.kind == .favorite || record.kind == .unfavorite ||
+                   record.kind == .saveToAlbum || record.kind == .removeFromAlbum {
+                    revertState(record)
+                }
             }
-            // Otherwise it was already undone: nothing local is left to take back.
+            // Otherwise it was already undone: `failedRecordIDs` tells the
+            // queued `revert` not to hit the server or re-apply it.
         }
-        errorMessage = String(localized: "Couldn't update “\(record.asset.originalFileName)”: \(error.localizedDescription) It's back in the queue.")
+        if returnedToQueue {
+            errorMessage = String(localized: "Couldn't update “\(record.asset.originalFileName)”: \(error.localizedDescription) It's back in the queue.")
+        } else {
+            errorMessage = String(localized: "Couldn't update “\(record.asset.originalFileName)”: \(error.localizedDescription)")
+        }
     }
 
     private func revert(_ record: CullActionRecord) async {
+        // If the original action never landed on the server, there is nothing
+        // to revert — and letting a failed restore re-apply a failed trash
+        // would put an untrashed asset into `trashedAssets` for local deletion.
+        if failedRecordIDs.remove(record.id) != nil {
+            serverRevision += 1
+            return
+        }
         do {
             switch record.kind {
             case .trash:
@@ -715,8 +765,8 @@ final class CullSession {
     }
 
     /// An undo the server rejected leaves the action in effect, so the local
-    /// state goes back to saying so — provided the asset is still sitting in
-    /// the queue untouched. The record returns to the undo stack to retry.
+    /// state goes back to saying so — provided the asset hasn't been acted on
+    /// again (still sitting in the queue, or temporarily hidden by a filter).
     private func reapplyAfterFailedUndo(_ record: CullActionRecord, error: Error) {
         let id = record.asset.id
         if let index = queue.firstIndex(where: { $0.id == id }) {
@@ -726,6 +776,10 @@ final class CullSession {
                 if queue.isEmpty {
                     phase = .finished
                 }
+            }
+        } else if !reviewedIDs.contains(id) && !droppedIDs.contains(id) {
+            mutate {
+                applyLocal(record)
             }
         }
         errorMessage = String(localized: "Couldn't undo “\(record.asset.originalFileName)”: \(error.localizedDescription)")
@@ -762,30 +816,8 @@ final class CullSession {
         }
     }
 
-    /// A destination album deleted on the server would otherwise make every
-    /// "add to album" swipe look like it worked while the server rejects it.
-    /// A failed album listing is not evidence of anything, so it's ignored.
-    private func validateDestinationAlbum() async {
-        guard hasDestinationAlbum, let albums = try? await client.albums() else { return }
-        if !albums.contains(where: { $0.id == destinationAlbumID }) {
-            destinationAlbumID = ""
-            errorMessage = String(localized: "The pull-down album no longer exists on the server. Choose another in Settings.")
-        }
-    }
-
-    /// Records what is already true of each queued asset, so the badges are
-    /// right on the very first card rather than only after you act on it.
-    ///
-    /// A failed album-membership lookup is not fatal — the badge is missing
-    /// information, not wrong — so it degrades to "not in the album".
-    private func seedStates(checkedIDs: Set<String>) async {
-        albumMemberIDs = (try? await AssetStateSeeder.albumMemberIDs(client: client, albumID: destinationAlbumID)) ?? []
-        assetStates = AssetStateSeeder.states(for: allAssets, checkedIDs: checkedIDs, albumMemberIDs: albumMemberIDs)
-        initialStates = assetStates
-    }
-
     private func prefetchUpcoming() {
-        for asset in queue.prefix(Self.prefetchDepth) where asset.type == .image {
+        for asset in queue.prefix(Self.prefetchDepth) {
             ImageLoader.shared.prefetch(url: client.thumbnailURL(assetID: asset.id), apiKey: client.apiKey)
         }
     }

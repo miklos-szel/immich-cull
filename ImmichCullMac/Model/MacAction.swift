@@ -46,6 +46,16 @@ enum MacAction: String, CaseIterable, Identifiable, Sendable {
         return mine.contains(.everywhere) || theirs.contains(.everywhere) || !mine.isDisjoint(with: theirs)
     }
 
+    /// One word for the deck's footer buttons, where `label` doesn't fit.
+    var shortLabel: String {
+        switch self {
+        case .nextImage: "Next"
+        case .saveToAlbum: "Album"
+        case .previousImage: "Back"
+        default: label
+        }
+    }
+
     var label: String {
         switch self {
         case .trash: "Trash"

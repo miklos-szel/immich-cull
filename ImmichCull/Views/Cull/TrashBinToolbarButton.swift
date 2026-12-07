@@ -8,28 +8,24 @@ struct TrashBinToolbarButton: View {
     var identifier: String = "trashBinButton"
     let action: () -> Void
 
-    /// Square, so the glyph has the same slack on every side and the badge has
-    /// a corner to sit in without pushing anything around.
-    private static let box: CGFloat = 38
+    /// Minimum HIG tap target so the glyph stays centered and the badge never
+    /// crowds or clips against neighbours.
+    private static let box: CGFloat = 44
 
     var body: some View {
         Button(action: action) {
-            // A fixed square box, with the badge as an overlay that can't affect
-            // layout: the glyph is then centred by construction, badge or no
-            // badge, so it lines up with its plain neighbours in the toolbar.
-            // The badge lives inside the box for the same reason as before —
-            // offsetting it outside the button's bounds gets it clipped.
             Image(systemName: "trash")
                 .frame(width: Self.box, height: Self.box)
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {
-                        Text(count, format: .number)
-                            .font(.system(size: 10, weight: .bold))
+                        Text(count > 999 ? "999+" : count.formatted(.number))
+                            .font(.caption2.bold())
                             .monospacedDigit()
                             .foregroundStyle(.white)
                             .padding(.horizontal, 4)
                             .frame(minWidth: 16, minHeight: 16)
                             .background(.red, in: .capsule)
+                            .dynamicTypeSize(...DynamicTypeSize.large)
                     }
                 }
         }

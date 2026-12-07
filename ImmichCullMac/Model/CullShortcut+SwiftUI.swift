@@ -9,6 +9,7 @@ extension CullShortcut {
         "upArrow": .upArrow,
         "downArrow": .downArrow,
         "delete": .delete,
+        "deleteForward": .deleteForward,
         "return": .return,
         "space": .space,
         "escape": .escape,
@@ -57,13 +58,16 @@ extension CullShortcut {
         case .upArrow: token = "upArrow"
         case .downArrow: token = "downArrow"
         case .delete: token = "delete"
+        case .deleteForward: token = "deleteForward"
         case .return: token = "return"
         case .space: token = "space"
         case .escape: token = "escape"
         case .tab: token = "tab"
         default:
-            let char = press.characters.trimmingCharacters(in: .whitespaces)
-            guard let first = char.first else { return nil }
+            let char = press.characters.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let first = char.first,
+                  let scalar = first.unicodeScalars.first,
+                  !(0xE000...0xF8FF).contains(scalar.value) else { return nil }
             token = String(first).lowercased()
         }
         self.init(key: token, modifiers: Int(mods.rawValue))
@@ -88,6 +92,7 @@ extension CullShortcut {
         case "upArrow": "↑"
         case "downArrow": "↓"
         case "delete": "⌫"
+        case "deleteForward": "⌦"
         case "return": "↩"
         case "space": "␣"
         case "escape": "⎋"

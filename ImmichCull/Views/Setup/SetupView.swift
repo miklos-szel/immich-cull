@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SetupView: View {
+    private enum Field { case url, apiKey }
+
     @Environment(SettingsStore.self) private var settings
     @State private var discovery = ServerDiscovery()
     @State private var urlString = ""
@@ -8,6 +10,8 @@ struct SetupView: View {
     @State private var isConnecting = false
     @State private var connectionError: String?
     @State private var isShowingError = false
+    @State private var scanToken = 0
+    @FocusState private var focusedField: Field?
 
     var body: some View {
         NavigationStack {
@@ -17,7 +21,7 @@ struct SetupView: View {
                 connectSection
             }
             .navigationTitle("Connect to Immich")
-            .task { await discovery.scan() }
+            .task(id: scanToken) { await discovery.scan() }
             .alert("Connection failed", isPresented: $isShowingError) {
             } message: {
                 Text(connectionError ?? "")
@@ -30,6 +34,7 @@ struct SetupView: View {
             ForEach(discovery.servers) { server in
                 Button {
                     urlString = server.url.absoluteString
+                    focusedField = .apiKey
                 } label: {
                     Label(server.url.absoluteString, systemImage: "server.rack")
                 }
@@ -61,6 +66,9 @@ struct SetupView: View {
                 .textContentType(.URL)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                .submitLabel(.next)
+                .focused($focusedField, equals: .url)
+                .onSubmit { focusedField = .apiKey }
                 .accessibilityIdentifier("serverURLField")
             // A plain TextField: SecureField triggers the iOS "Save Password"
             // prompt, which is wrong for an API key and blocks the UI.
@@ -68,6 +76,11 @@ struct SetupView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .font(.callout.monospaced())
+                .submitLabel(.go)
+                .focused($focusedField, equals: .apiKey)
+                .onSubmit {
+                    if canConnect { connect() }
+                }
                 .accessibilityIdentifier("apiKeyField")
         } header: {
             Text("Server")
@@ -88,12 +101,18 @@ struct SetupView: View {
                     Text("Connect")
                 }
             }
-            .disabled(isConnecting || urlString.isEmpty || apiKey.isEmpty)
+            .disabled(!canConnect)
         }
     }
 
+    private var canConnect: Bool {
+        !isConnecting
+            && !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func rescan() {
-        Task { await discovery.scan() }
+        scanToken += 1
     }
 
     private func connect() {
@@ -104,9 +123,10 @@ struct SetupView: View {
         isConnecting = true
         defer { isConnecting = false }
 
-        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        var normalized = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        if !normalized.contains("://") { normalized = "http://" + normalized }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmedURL.hasSuffix("/") ? String(trimmedURL.dropLast()) : trimmedURL
         guard let url = URL(string: normalized), url.scheme != nil, url.host() != nil else {
             connectionError = ImmichError.invalidURL.localizedDescription
             isShowingError = true

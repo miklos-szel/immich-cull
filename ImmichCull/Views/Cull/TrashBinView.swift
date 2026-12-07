@@ -12,17 +12,22 @@ struct TrashBinView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var assets: [ImmichAsset] = []
+    @State private var assetIDs: [String] = []
     @State private var isLoading = true
     @State private var loadError: String?
+    @State private var loadToken = 0
     @State private var selectedIDs: Set<String> = []
     @State private var isShowingActionError = false
     @State private var actionError: String?
     @State private var isConfirmingDelete = false
     @State private var isConfirmingEmpty = false
+    @State private var isWorking = false
     /// Matching Immich assets to local photos walks the photo library, which
     /// takes noticeable time on a big one. Without this the app looks frozen
     /// and the iOS delete confirmation seems to arrive out of nowhere.
     @State private var isSearchingPhotoLibrary = false
+
+    private static let loadLimit = 1000
 
     var body: some View {
         NavigationStack {
@@ -52,10 +57,12 @@ struct TrashBinView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done", action: dismiss.callAsFunction)
+                        .disabled(isWorking)
                 }
                 if !assets.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(allSelected ? "Deselect All" : "Select All", action: toggleSelectAll)
+                            .disabled(isWorking)
                     }
                 }
             }
@@ -68,7 +75,8 @@ struct TrashBinView: View {
             } message: {
                 Text(actionError ?? "")
             }
-            .task { await load() }
+            .interactiveDismissDisabled(isWorking)
+            .task(id: loadToken) { await load() }
         }
     }
 
@@ -80,7 +88,7 @@ struct TrashBinView: View {
                         asset: asset,
                         isSelected: selectedIDs.contains(asset.id),
                         caption: nil,
-                        selectionTint: .green,
+                        selectionTint: .accentColor,
                         client: client,
                         toggle: { toggle(asset) }
                     )
@@ -88,9 +96,17 @@ struct TrashBinView: View {
                 }
             }
             .padding(.horizontal, 4)
+            if assets.count >= Self.loadLimit {
+                Text("Showing the most recent \(Self.loadLimit.formatted()) trashed items.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding()
+            }
         }
         .dragSelection(
-            ids: assets.map(\.id),
+            ids: assetIDs,
+            isEnabled: !isWorking,
+            autoScroll: true,
             isSelected: { selectedIDs.contains($0) },
             onPaint: setSelected
         )
@@ -100,7 +116,8 @@ struct TrashBinView: View {
     /// be mistaken for "Select All"; the confirmation dialog guards the mis-tap.
     private var emptyTrashButton: some View {
         Button(role: .destructive, action: confirmEmpty) {
-            Label("Empty Trash", systemImage: "trash.slash")
+            Label(assets.count >= Self.loadLimit ? String(localized: "Delete \(assets.count) Shown") : String(localized: "Empty Trash"),
+                  systemImage: "trash.slash")
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
@@ -129,44 +146,60 @@ struct TrashBinView: View {
         }
         .padding()
         .background(.bar)
-        // A permanent delete is mid-flight while the library search runs;
-        // tapping Delete or Empty Trash again would start a second one.
-        .disabled(isSearchingPhotoLibrary)
+        .overlay(alignment: .top) { Divider() }
+        // Disable the whole bar while any restore/delete is in flight.
+        .disabled(isWorking)
     }
 
     private var selectionActions: some View {
-        HStack(spacing: 12) {
-            Button(action: restoreSelected) {
-                Label("Restore \(selectedIDs.count)", systemImage: "arrow.uturn.backward")
-                    .frame(maxWidth: .infinity)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                restoreButton
+                deleteButton
             }
-            .buttonStyle(.borderedProminent)
-            Button(role: .destructive, action: confirmDelete) {
-                Label("Delete \(selectedIDs.count)", systemImage: "trash.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .tint(.red)
-            .confirmationDialog(
-                deleteDialogTitle,
-                isPresented: $isConfirmingDelete,
-                titleVisibility: .visible
-            ) {
-                Button("Delete Permanently", role: .destructive, action: deleteSelectedPermanently)
-            } message: {
-                Text("This cannot be undone.")
+            VStack(spacing: 8) {
+                restoreButton
+                deleteButton
             }
         }
         .controlSize(.large)
         .disabled(selectedIDs.isEmpty)
     }
 
+    private var restoreButton: some View {
+        Button(action: restoreSelected) {
+            Label(selectedIDs.isEmpty ? String(localized: "Restore") : String(localized: "Restore \(selectedIDs.count)"),
+                  systemImage: "arrow.uturn.backward")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    private var deleteButton: some View {
+        Button(role: .destructive, action: confirmDelete) {
+            Label(selectedIDs.isEmpty ? String(localized: "Delete") : String(localized: "Delete \(selectedIDs.count)"),
+                  systemImage: "trash.fill")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(.red)
+        .confirmationDialog(
+            deleteDialogTitle,
+            isPresented: $isConfirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Permanently", role: .destructive, action: deleteSelectedPermanently)
+        } message: {
+            Text("This cannot be undone.")
+        }
+    }
+
     private var emptyDialogTitle: String {
-        String(localized: "Permanently delete all \(assets.count) from Immich and this device?")
+        String(localized: "Permanently delete ^[\(assets.count) item](inflect: true) from Immich and this device?")
     }
 
     private var deleteDialogTitle: String {
-        String(localized: "Permanently delete \(selectedIDs.count) from Immich and this device?")
+        String(localized: "Permanently delete ^[\(selectedIDs.count) item](inflect: true) from Immich and this device?")
     }
 
     private var allSelected: Bool {
@@ -190,19 +223,24 @@ struct TrashBinView: View {
     }
 
     private func toggleSelectAll() {
-        selectedIDs = allSelected ? [] : Set(assets.map(\.id))
+        selectedIDs = allSelected ? [] : Set(assetIDs)
     }
 
     private func retry() {
         isLoading = true
         loadError = nil
-        Task { await load() }
+        loadToken += 1
     }
 
     private func load() async {
         do {
-            assets = try await client.trashedAssets()
+            assets = try await client.trashedAssets(limit: Self.loadLimit)
+            assetIDs = assets.map(\.id)
             loadError = nil
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
         } catch {
             loadError = error.localizedDescription
         }
@@ -210,15 +248,20 @@ struct TrashBinView: View {
     }
 
     private func restoreSelected() {
+        guard !isWorking else { return }
         let ids = selectedIDs
         // With their Live Photo movies: restoring only the still would leave
         // the motion part in the bin, to be purged when the trash empties.
         let serverIDs = assets.filter { ids.contains($0.id) }.idsIncludingLivePhotoPairs
+        guard !serverIDs.isEmpty else { return }
+        isWorking = true
         Task {
+            defer { isWorking = false }
             do {
                 try await client.restoreAssets(ids: serverIDs)
                 assets.removeAll { ids.contains($0.id) }
-                selectedIDs = []
+                assetIDs = assets.map(\.id)
+                selectedIDs.subtract(ids)
                 onAssetsLeftTrash(ids, true)
             } catch {
                 actionError = error.localizedDescription
@@ -247,13 +290,20 @@ struct TrashBinView: View {
     /// order matters. A failed local step doesn't abort the server delete, but
     /// does warn, because that is the case where backup can put it back.
     private func permanentlyDelete(_ toDelete: [ImmichAsset]) {
+        guard !isWorking, !toDelete.isEmpty else { return }
         let ids = Set(toDelete.map(\.id))
+        isWorking = true
         Task {
+            defer {
+                isWorking = false
+                isSearchingPhotoLibrary = false
+            }
             do {
                 let localCopiesRemain = try await TrashPurger.permanentlyDelete(toDelete, client: client) { searching in
                     isSearchingPhotoLibrary = searching
                 }
                 assets.removeAll { ids.contains($0.id) }
+                assetIDs = assets.map(\.id)
                 selectedIDs.subtract(ids)
                 onAssetsLeftTrash(ids, false)
 
@@ -262,7 +312,6 @@ struct TrashBinView: View {
                     isShowingActionError = true
                 }
             } catch {
-                isSearchingPhotoLibrary = false
                 actionError = error.localizedDescription
                 isShowingActionError = true
             }
