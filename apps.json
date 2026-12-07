@@ -42,6 +42,16 @@
       },
       "versions": [
         {
+          "version": "1.3.0",
+          "buildVersion": "9",
+          "date": "2026-12-07",
+          "localizedDescription": "**New on macOS:**\n- **Bad Photos tool:** New sidebar tool under *Tools* that scans your library or any album for **Blurry** shots (using 3×3 spatial-tile sharpness so sharp portraits with bokeh backgrounds aren't falsely flagged), **Low Resolution** files, **Low Quality / Utility** shots (Vision aesthetics), **Exposure** defects (severely dark, blown-out, or flat frames), and **Media Errors** — with issue badges, instant filter chips & sensitivity presets, a Space-bar metrics inspector, and safe batch Mark / Keep / Undo / Delete All.\n- **Dedicated tool review tracking & filter toggles:** Keeping photos in *Similar Photos / Duplicates* (`similar-reviewed`) or *Bad Photos* (`bad-reviewed`) uses separate configurable tags in *Settings → Tags* and per-tool *Offer Already-Reviewed* toolbar toggles, keeping tool reviews independent from regular culling.\n- **Upgraded Similar Photos algorithm:** Complete-linkage pairwise clustering eliminates chaining drift and catches interleaved retakes, adds `5 min` / `30 min` windows, pre-skips reviewed bursts before Vision runs, caches analysis for instant strictness switching, and ranks suggested keepers by Favorites, sharpness, face capture quality, Vision aesthetics, and resolution.\n- **Culling deck UX upgrades:**\n  - Toggleable **Filmstrip Scrubber (`F`)** showing recent & upcoming burst context with click-to-jump.\n  - **2-Up Compare Mode (`C`)** with synchronized 2.5× full-res zoom & `1`/`2` keep-and-trash shortcuts.\n  - **Quick Album Picker (`⇧A`)** to search and file into any album (with recent albums pinned).\n  - **Live Photo playback (`Space`)**, full-resolution zoom (`Z`), live progress bar & mini counters, and `?` shortcut cheat sheet.\n\n**Improvements on both iOS & macOS:**\n- **Instant progressive deck startup:** Culling starts immediately after page 1 (250 items) while remaining pages stream into the queue in the background, paired with deeper prefetching (`6` ahead + previous).",
+          "downloadURL": "https://github.com/miklos-szel/immich-cull/releases/download/v1.3.0/ImmichCull.ipa",
+          "size": 2539452,
+          "sha256": "a003267ed5bec100c4bdb2232d4a656ba88d197002fe7dd25fd74ce674c4fa58",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.2.1",
           "buildVersion": "8",
           "date": "2026-12-07",
