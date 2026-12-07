@@ -45,7 +45,7 @@ struct BadPhotoCardView: View, Equatable {
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(badgeColor(for: issue).opacity(0.9), in: .capsule)
+                        .background(issue.badgeColor.opacity(0.9), in: .capsule)
                         .foregroundStyle(.white)
                     }
                     if candidate.issues.count > 2 {
@@ -89,16 +89,6 @@ struct BadPhotoCardView: View, Equatable {
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    private func badgeColor(for issue: BadPhotoIssue) -> Color {
-        switch issue {
-        case .mediaError: .red
-        case .blurry: .orange
-        case .lowResolution: .purple
-        case .lowQuality: .indigo
-        case .exposure: .brown
-        }
-    }
-
     private var compactMetricText: String? {
         let m = candidate.metrics
         if candidate.issues.contains(.lowResolution), let w = m.pixelWidth, let h = m.pixelHeight {
@@ -131,5 +121,17 @@ struct BadPhotoCardView: View, Equatable {
     private var accessibilityDescription: String {
         let reasons = candidate.issues.map(\.label).joined(separator: ", ")
         return "\(candidate.asset.originalFileName), \(reasons)"
+    }
+}
+
+extension BadPhotoIssue {
+    var badgeColor: Color {
+        switch self {
+        case .mediaError: .red
+        case .blurry: .orange
+        case .lowResolution: .purple
+        case .lowQuality: .indigo
+        case .exposure: .brown
+        }
     }
 }

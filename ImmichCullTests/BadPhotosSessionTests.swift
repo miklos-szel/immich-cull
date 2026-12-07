@@ -103,4 +103,66 @@ final class BadPhotosSessionTests: XCTestCase {
         XCTAssertEqual(server.requests("DELETE", "/api/assets").count, 1)
         XCTAssertTrue(session.marked.isEmpty)
     }
+
+    func testDeckSessionRotatesToStartAssetAndDrivesKeepTrashBackUndo() async {
+        server.add(.init(id: "a", fileName: "a.jpg"))
+        server.add(.init(id: "b", fileName: "b.jpg"))
+        server.add(.init(id: "c", fileName: "c.jpg"))
+
+        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+
+        let ids = session.candidates.map(\.id)
+        let deck = BadPhotosDeckSession(session: session, startAssetID: ids[1])
+        XCTAssertEqual(deck.queue.map(\.id), [ids[1], ids[2], ids[0]])
+        XCTAssertEqual(deck.totalCount, 3)
+
+        // Keep first -> moves to backStack & recentReviewed, tags bad-reviewed.
+        deck.keepCurrent()
+        await session.waitForTagging()
+        XCTAssertEqual(deck.keptCount, 1)
+        XCTAssertEqual(deck.current?.id, ids[2])
+        XCTAssertEqual(deck.recentReviewed.map(\.id), [ids[1]])
+        XCTAssertTrue(server.isTagged(ids[1], with: "bad-reviewed"))
+
+        // Trash next -> marks for deletion.
+        deck.trashCurrent()
+        XCTAssertEqual(deck.trashedCount, 1)
+        XCTAssertEqual(session.marked.map(\.id), [ids[2]])
+        XCTAssertEqual(deck.current?.id, ids[0])
+
+        // Undo restores trashed item to front of queue.
+        deck.undo()
+        XCTAssertEqual(deck.trashedCount, 0)
+        XCTAssertTrue(session.marked.isEmpty)
+        XCTAssertEqual(deck.current?.id, ids[2])
+
+        // Back steps to previously kept item and suppresses undo.
+        XCTAssertTrue(deck.canGoToPrevious)
+        deck.goToPrevious()
+        XCTAssertEqual(deck.current?.id, ids[1])
+        XCTAssertFalse(deck.canUndo)
+    }
+
+    func testDeckSessionJumpAndComparePicks() async {
+        server.add(.init(id: "p1", fileName: "p1.jpg"))
+        server.add(.init(id: "p2", fileName: "p2.jpg"))
+        server.add(.init(id: "p3", fileName: "p3.jpg"))
+
+        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+
+        let deck = BadPhotosDeckSession(session: session)
+        let last = deck.queue[2]
+        deck.jump(to: last)
+        XCTAssertEqual(deck.current?.id, last.id)
+
+        let left = deck.current!
+        let right = deck.upNext!
+        deck.pickCompareLeft()
+        XCTAssertEqual(deck.keptCount, 1)
+        XCTAssertEqual(deck.trashedCount, 1)
+        XCTAssertEqual(session.marked.map(\.id), [right.id])
+        XCTAssertEqual(deck.recentReviewed.last?.id, left.id)
+    }
 }

@@ -35,6 +35,9 @@ struct MainView: View {
     @State private var selection: SidebarItem? = .entireLibrary
     @State private var trashCount = 0
     @State private var cullRequest: CullRequest?
+    @State private var isCullingBadPhotos = false
+    @State private var badPhotosStartID: String?
+    @State private var badPhotosRevealID: String?
     @State private var showTrash = false
     /// After culling, the asset the grid should scroll back to.
     @State private var revealAssetID: String?
@@ -64,6 +67,20 @@ struct MainView: View {
                     trashCount = max(0, trashCount + trashDelta)
                     refreshAlbums()
                 }
+            } else if isCullingBadPhotos, let client = settings.client {
+                BadPhotosCullMacView(
+                    session: toolSessions.badPhotosSession(client: client),
+                    startAssetID: badPhotosStartID,
+                    onTrashed: { trashed in
+                        trashCount += trashed
+                        refreshAlbums()
+                    },
+                    onClose: { revealID in
+                        badPhotosRevealID = revealID
+                        badPhotosStartID = nil
+                        isCullingBadPhotos = false
+                    }
+                )
             } else {
                 NavigationSplitView {
                     sidebar
@@ -74,6 +91,7 @@ struct MainView: View {
                 .onChange(of: selection) { _, _ in
                     lastGridFilter = nil
                     revealAssetID = nil
+                    badPhotosRevealID = nil
                 }
             }
         }
@@ -208,7 +226,11 @@ struct MainView: View {
             }
         } else if selection == .badPhotos, let client = settings.client {
             BadPhotosMacView(session: toolSessions.badPhotosSession(client: client),
-                             albums: displayAlbums) { trashed in
+                             albums: displayAlbums,
+                             revealID: badPhotosRevealID) { startID in
+                badPhotosStartID = startID
+                isCullingBadPhotos = true
+            } onTrashed: { trashed in
                 trashCount += trashed
                 refreshAlbums()
             }

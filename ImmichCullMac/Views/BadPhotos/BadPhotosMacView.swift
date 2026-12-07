@@ -16,6 +16,8 @@ private final class BadPhotosGridScratch {
 struct BadPhotosMacView: View {
     @Bindable var session: BadPhotosSession
     let albums: [ImmichAlbum]
+    var revealID: String? = nil
+    let onStartCull: (_ startAssetID: String?) -> Void
     let onTrashed: (_ count: Int) -> Void
 
     @Environment(SettingsStore.self) private var settings
@@ -31,8 +33,6 @@ struct BadPhotosMacView: View {
     @State private var scratch = BadPhotosGridScratch()
     @State private var gridWidth: CGFloat = 0
     @State private var columnCount = 1
-    @State private var previewID: String?
-    @State private var showPreview = false
     @State private var confirmDeleteAll = false
     @State private var isDeleting = false
     @State private var actionError: String?
@@ -89,19 +89,6 @@ struct BadPhotosMacView: View {
                             onDeleteAll: { confirmDeleteAll = true }
                         )
                     }
-                }
-            }
-            .sheet(isPresented: $showPreview, onDismiss: { gridFocused = true }) {
-                if let client = settings.client {
-                    BadPhotoPreviewSheet(
-                        candidates: session.candidates,
-                        currentID: $previewID,
-                        client: client,
-                        apiKey: settings.apiKey,
-                        onKeep: { keepAssets([$0]) },
-                        onMarkTrash: { markAssets([$0]) }
-                    )
-                    .frame(minWidth: 820, idealWidth: 1040, minHeight: 580, idealHeight: 720)
                 }
             }
             .confirmationDialog(deleteAllPrompt, isPresented: $confirmDeleteAll, titleVisibility: .visible) {
@@ -238,7 +225,7 @@ struct BadPhotosMacView: View {
                             )
                             .id(candidate.id)
                             .onTapGesture(count: 2) {
-                                openPreview(at: candidate.id)
+                                onStartCull(candidate.id)
                             }
                             .onTapGesture(count: 1) {
                                 handleClick(candidate)
@@ -263,6 +250,15 @@ struct BadPhotosMacView: View {
                 .onAppear {
                     gridWidth = proxy.size.width
                     updateColumnCount(for: effectiveGridWidth)
+                    if let revealID {
+                        cursorID = revealID
+                        scrollTarget = revealID
+                    }
+                }
+                .onChange(of: revealID) { _, id in
+                    guard let id else { return }
+                    cursorID = id
+                    scrollTarget = id
                 }
                 .onChange(of: scrollTarget) { _, id in
                     guard let id else { return }
@@ -355,10 +351,11 @@ struct BadPhotosMacView: View {
                 Text("\(selectedIDs.count) selected")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                Button("Inspect", systemImage: "eye") {
-                    openPreview(at: cursorID ?? visibleIDs.first { selectedIDs.contains($0) })
+                Button {
+                    startCull()
+                } label: {
+                    Label("Cull from Selection", systemImage: "rectangle.portrait.on.rectangle.portrait.angled")
                 }
-                .help("Inspect full-size preview & metrics (Space)")
                 Button("Keep (Reviewed)", systemImage: "checkmark.circle") {
                     keepSelected()
                 }
@@ -369,7 +366,7 @@ struct BadPhotosMacView: View {
                     Label("Mark \(selectedIDs.count) for Deletion", systemImage: "trash")
                 }
             } else {
-                Text("Select photos, press Space to inspect, K to keep, or \(settings.shortcut(for: .trash).displayString) to mark for deletion")
+                Text("Select photos, press Return or Space to cull, K to keep, or \(settings.shortcut(for: .trash).displayString) to mark for deletion")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -485,6 +482,13 @@ struct BadPhotosMacView: View {
                 Label("Rescan", systemImage: "arrow.clockwise")
             }
             .help("Scan again (marked photos stay marked)")
+
+            Button {
+                onStartCull(nil)
+            } label: {
+                Label("Start Culling", systemImage: "play.fill")
+            }
+            .disabled(session.candidates.isEmpty)
         }
     }
 
@@ -495,8 +499,8 @@ struct BadPhotosMacView: View {
         let targets = selectedIDs.contains(candidate.id)
             ? session.candidates.filter { selectedIDs.contains($0.id) }.map(\.asset)
             : [candidate.asset]
-        Button("Inspect", systemImage: "eye") {
-            openPreview(at: candidate.id)
+        Button("Cull from Here", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") {
+            onStartCull(candidate.id)
         }
         Button(targets.count == 1 ? String(localized: "Keep (Mark Reviewed)")
                                   : String(localized: "Keep \(targets.count) Photos (Mark Reviewed)"),
@@ -545,8 +549,12 @@ struct BadPhotosMacView: View {
             markSelected()
             return .handled
         }
+        if settings.matches(press, .startCulling) {
+            startCull()
+            return .handled
+        }
         if press.key == .space, press.modifiers.isEmpty {
-            openPreview(at: cursorID ?? ids.first { selectedIDs.contains($0) } ?? ids.first)
+            startCull()
             return .handled
         }
         if press.key == .escape, press.modifiers.isEmpty, !selectedIDs.isEmpty {
@@ -587,10 +595,9 @@ struct BadPhotosMacView: View {
         scrollTarget = nextID
     }
 
-    private func openPreview(at id: String?) {
-        guard let id else { return }
-        previewID = id
-        showPreview = true
+    private func startCull() {
+        let start = cursorID ?? visibleIDs.first { selectedIDs.contains($0) } ?? visibleIDs.first
+        onStartCull(start)
     }
 
     // MARK: Actions
