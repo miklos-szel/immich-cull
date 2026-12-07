@@ -1,11 +1,21 @@
 import SwiftUI
 import AppKit
 
-/// Non-observable storage for visible cell frames so scrolling never invalidates
-/// `LibraryGridView.body` on every frame.
+/// Non-observable scratchpad for layout bounds, paging bookkeeping, and drag
+/// anchors so scroll frames and page fetches never trigger extra SwiftUI
+/// invalidations or hundreds of per-item `@State` writes.
 @MainActor
-private final class GridFrameStore {
-    var frames: [String: CGRect] = [:]
+private final class GridScratchStore {
+    /// Bounds of the `LazyVGrid` in the `"grid"` (ScrollView) coordinate space.
+    var gridBounds: CGRect = .zero
+    var seenIDs: Set<String> = []
+    /// Each asset's position in the fetch, for putting a failed trash back.
+    var loadOrder: [String: Int] = [:]
+    var checkedIDs: Set<String> = []
+    var albumMemberIDs: Set<String> = []
+    var marqueeStart: CGPoint?
+    var marqueeBase: Set<String> = []
+    var loadGeneration: UInt64 = 0
 }
 
 /// Full browse grid for a source, with macOS-Photos-style multi-select:
@@ -42,9 +52,6 @@ struct LibraryGridView: View {
     @State private var visibleIDs: [String] = []
     @State private var idToIndex: [String: Int] = [:]
     @State private var states: [String: AssetCullState] = [:]
-    @State private var checkedIDs: Set<String> = []
-    @State private var albumMemberIDs: Set<String> = []
-    @State private var seenIDs: Set<String> = []
     @State private var nextPage: Int?
     @State private var isLoadingMore = false
     @State private var filter: MediaTypeFilter = .all
@@ -62,14 +69,10 @@ struct LibraryGridView: View {
     /// Set only by keyboard moves, so the grid scrolls to follow the cursor
     /// without scrolling under a click or a marquee drag.
     @State private var scrollTarget: String?
-    /// Each asset's position in the fetch, for putting a failed trash back.
-    @State private var loadOrder: [String: Int] = [:]
 
-    // Marquee drag state, in the "grid" coordinate space.
-    @State private var marqueeStart: CGPoint?
+    // Marquee overlay rect, in the "grid" coordinate space.
     @State private var marqueeRect: CGRect?
-    @State private var marqueeBase: Set<String> = []
-    @State private var frameStore = GridFrameStore()
+    @State private var scratch = GridScratchStore()
 
     @State private var gridWidth: CGFloat = 0
     @State private var columnCount = 1
@@ -86,6 +89,9 @@ struct LibraryGridView: View {
     private enum Phase: Equatable { case loading, loaded, empty, failed(String) }
     private let spacing: CGFloat = 6
     private static let maxAssets = 5000
+    /// Start fetching the next page once the user scrolls within this many
+    /// items of the end of the currently loaded grid.
+    private static let prefetchThreshold = 40
     private static let thumbRange: ClosedRange<Double> = 80...260
     private static let thumbStep: Double = 20
 
@@ -98,9 +104,15 @@ struct LibraryGridView: View {
             .navigationSubtitle(subtitle)
             .toolbar { toolbarContent }
             .task(id: "\(selection.id)|\(refreshToken)") { await load() }
-            .onChange(of: filter) { _, _ in recomputeVisibleAssets() }
-            .onChange(of: hideCulled) { _, _ in recomputeVisibleAssets() }
-            .onChange(of: settings.thumbnailSize) { _, _ in updateColumnCount(for: gridWidth) }
+            .onChange(of: filter) { _, _ in
+                recomputeVisibleAssets()
+                loadMoreIfSparse()
+            }
+            .onChange(of: hideCulled) { _, _ in
+                recomputeVisibleAssets()
+                loadMoreIfSparse()
+            }
+            .onChange(of: settings.thumbnailSize) { _, _ in updateColumnCount(for: effectiveGridWidth) }
             .onChange(of: confirmTrash) { _, shown in
                 if !shown { gridFocused = true }
             }
@@ -208,19 +220,33 @@ struct LibraryGridView: View {
                                 isCursor: cursorID == asset.id
                             )
                             .id(asset.id)
-                            .background(cellFrameReader(for: asset.id))
+                            .onAppear {
+                                loadMoreIfNearEnd(assetID: asset.id)
+                            }
                             .onTapGesture { handleClick(asset) }
                             .contextMenu { contextMenu(for: asset) }
                         }
                     }
+                    .background(gridBoundsReader)
                     .padding(spacing)
                     if nextPage != nil && allAssets.count < Self.maxAssets {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.vertical, 12)
-                            .onAppear {
-                                Task { await loadNextPage() }
+                        Group {
+                            if isLoadingMore {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Loading more…")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Button("Load More") {
+                                    Task { await loadNextPage() }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.footnote)
                             }
+                        }
+                        .padding(.vertical, 12)
                     } else if allAssets.count >= Self.maxAssets {
                         Text("Showing the first \(Self.maxAssets.formatted()) items.")
                             .font(.footnote)
@@ -231,14 +257,19 @@ struct LibraryGridView: View {
                 .coordinateSpace(.named("grid"))
                 .overlay(alignment: .topLeading) { marqueeOverlay }
                 .gesture(marqueeGesture)
-                .onPreferenceChange(CellFrameKey.self) { frameStore.frames = $0 }
+                .onPreferenceChange(GridBoundsKey.self) { bounds in
+                    scratch.gridBounds = bounds
+                    if bounds.width > 0 {
+                        updateColumnCount(for: bounds.width)
+                    }
+                }
                 .onChange(of: proxy.size.width) { _, width in
                     gridWidth = width
-                    updateColumnCount(for: width)
+                    updateColumnCount(for: effectiveGridWidth)
                 }
                 .onAppear {
                     gridWidth = proxy.size.width
-                    updateColumnCount(for: proxy.size.width)
+                    updateColumnCount(for: effectiveGridWidth)
                     revealIfNeeded(using: reader)
                 }
                 .onChange(of: scrollTarget) { _, id in
@@ -257,19 +288,30 @@ struct LibraryGridView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
     }
 
-    private func updateColumnCount(for width: CGFloat) {
-        // Subtract horizontal padding (2 * spacing) from available grid width,
-        // then add 1 * spacing for the trailing gap formula: (inner + spacing) = (width - spacing).
-        let usable = max(0, width - spacing)
-        columnCount = max(1, Int(usable / (settings.thumbnailSize + spacing)))
+    private var effectiveGridWidth: CGFloat {
+        scratch.gridBounds.width > 0 ? scratch.gridBounds.width : max(0, gridWidth - 2 * spacing)
     }
 
-    // MARK: Cell frame collection
+    private func updateColumnCount(for innerWidth: CGFloat) {
+        let cols = AdaptiveGridGeometry(
+            gridWidth: innerWidth,
+            minItemSize: settings.thumbnailSize,
+            spacing: spacing
+        ).columnCount
+        if cols != columnCount {
+            columnCount = cols
+        }
+    }
 
-    private func cellFrameReader(for id: String) -> some View {
+    // MARK: Grid bounds collection
+
+    /// Single container-level geometry probe (never one per cell). Updates
+    /// `scratch.gridBounds` in O(1) so marquee drag maps viewport points to
+    /// grid-local cell indices without per-cell PreferenceKey fan-out.
+    private var gridBoundsReader: some View {
         GeometryReader { geo in
-            Color.clear.preference(key: CellFrameKey.self,
-                                   value: [id: geo.frame(in: .named("grid"))])
+            Color.clear.preference(key: GridBoundsKey.self,
+                                   value: geo.frame(in: .named("grid")))
         }
     }
 
@@ -290,26 +332,37 @@ struct LibraryGridView: View {
     private var marqueeGesture: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("grid"))
             .onChanged { value in
-                if marqueeStart == nil {
-                    marqueeStart = value.startLocation
+                if scratch.marqueeStart == nil {
+                    scratch.marqueeStart = value.startLocation
                     // Additive when a modifier is held at drag start.
                     let mods = NSEvent.modifierFlags
-                    marqueeBase = (mods.contains(.command) || mods.contains(.shift)) ? selectedIDs : []
+                    scratch.marqueeBase = (mods.contains(.command) || mods.contains(.shift)) ? selectedIDs : []
                 }
-                let rect = CGRect(start: marqueeStart!, end: value.location)
+                let rect = CGRect(start: scratch.marqueeStart!, end: value.location)
                 marqueeRect = rect
-                let hit = Set(frameStore.frames.filter { $0.value.intersects(rect) }.keys)
-                selectedIDs = marqueeBase.union(hit)
-                // First in grid order: use the cached index map rather than scanning all assets.
-                if let first = hit.min(by: { (idToIndex[$0] ?? .max) < (idToIndex[$1] ?? .max) }) {
+                let bounds = scratch.gridBounds
+                let localRect = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+                let geometry = AdaptiveGridGeometry(
+                    gridWidth: effectiveGridWidth,
+                    minItemSize: settings.thumbnailSize,
+                    spacing: spacing
+                )
+                let indices = geometry.hitIndices(in: localRect, itemCount: visibleIDs.count)
+                let hit = Set(indices.map { visibleIDs[$0] })
+                let updated = scratch.marqueeBase.union(hit)
+                if updated != selectedIDs {
+                    selectedIDs = updated
+                }
+                if let firstIndex = indices.first {
+                    let first = visibleIDs[firstIndex]
                     anchorID = first
                     cursorID = first
                 }
             }
             .onEnded { _ in
-                marqueeStart = nil
+                scratch.marqueeStart = nil
                 marqueeRect = nil
-                marqueeBase = []
+                scratch.marqueeBase = []
                 gridFocused = true
             }
     }
@@ -658,7 +711,7 @@ struct LibraryGridView: View {
                 // The request failed: put back this batch only, in load order.
                 let present = Set(allAssets.map(\.id))
                 allAssets = (allAssets + targets.filter { !present.contains($0.id) })
-                    .sorted { (loadOrder[$0.id] ?? .max) < (loadOrder[$1.id] ?? .max) }
+                    .sorted { (scratch.loadOrder[$0.id] ?? .max) < (scratch.loadOrder[$1.id] ?? .max) }
                 recomputeVisibleAssets()
                 stats.recordTrashed(count: -targets.count)
                 if phase == .empty, !allAssets.isEmpty { phase = .loaded }
@@ -721,14 +774,18 @@ struct LibraryGridView: View {
     /// demand while scrolling (or until `revealID` is found).
     private func load() async {
         guard let client = settings.client else { phase = .failed("Not connected."); return }
+        scratch.loadGeneration &+= 1
+        let generation = scratch.loadGeneration
         phase = .loading
         allAssets = []
         visibleAssets = []
         visibleIDs = []
         idToIndex = [:]
         states = [:]
-        loadOrder = [:]
-        seenIDs = []
+        scratch.loadOrder = [:]
+        scratch.seenIDs = []
+        scratch.checkedIDs = []
+        scratch.albumMemberIDs = []
         nextPage = nil
         isLoadingMore = false
         selectedIDs = []
@@ -739,15 +796,17 @@ struct LibraryGridView: View {
             didSetInitialFilter = true
         }
         do {
-            try await fetchPage(1, client: client)
+            try await fetchPage(1, client: client, generation: generation)
+            guard scratch.loadGeneration == generation else { return }
             phase = allAssets.isEmpty ? .empty : .loaded
 
             // If returning from the deck to an asset beyond page 1, continue
             // paging smoothly until it's loaded so we can scroll back to it.
             if let revealID, !didReveal {
-                while idToIndex[revealID] == nil, let page = nextPage, allAssets.count < Self.maxAssets {
+                while idToIndex[revealID] == nil, let page = nextPage,
+                      allAssets.count < Self.maxAssets, scratch.loadGeneration == generation {
                     try Task.checkCancellation()
-                    try await fetchPage(page, client: client)
+                    try await fetchPage(page, client: client, generation: generation)
                 }
                 if idToIndex[revealID] != nil {
                     scrollTarget = revealID
@@ -757,29 +816,66 @@ struct LibraryGridView: View {
                 }
             }
 
-            await seedStates(client: client)
+            await seedStates(client: client, generation: generation)
         } catch is CancellationError {
             return
         } catch let urlError as URLError where urlError.code == .cancelled {
             return
         } catch {
+            guard scratch.loadGeneration == generation else { return }
             phase = .failed(error.localizedDescription)
         }
     }
 
+    /// Triggers pagination when a cell near the end of the loaded list appears
+    /// inside `LazyVGrid`. Unlike a footer `.onAppear` outside `LazyVGrid`
+    /// (which fires once eagerly on load and never again), cell `.onAppear`
+    /// fires lazily as the user scrolls past each 250-item page boundary.
+    private func loadMoreIfNearEnd(assetID: String) {
+        guard !isLoadingMore,
+              nextPage != nil,
+              allAssets.count < Self.maxAssets,
+              let idx = idToIndex[assetID],
+              idx >= visibleAssets.count - Self.prefetchThreshold else { return }
+        Task { await loadNextPage() }
+    }
+
+    /// If an active filter or `hideCulled` leaves fewer than one screenful of
+    /// items visible, fetch another page so the user can keep browsing.
+    private func loadMoreIfSparse() {
+        guard phase == .loaded,
+              !isLoadingMore,
+              nextPage != nil,
+              allAssets.count < Self.maxAssets,
+              visibleAssets.count < Self.prefetchThreshold else { return }
+        Task { await loadNextPage() }
+    }
+
     private func loadNextPage() async {
-        guard !isLoadingMore, let page = nextPage, allAssets.count < Self.maxAssets,
+        guard !isLoadingMore, nextPage != nil, allAssets.count < Self.maxAssets,
               let client = settings.client else { return }
+        let generation = scratch.loadGeneration
         isLoadingMore = true
         defer { isLoadingMore = false }
+        let beforeVisible = visibleAssets.count
         do {
-            try await fetchPage(page, client: client)
+            // Keep paging if a filter / `hideCulled` hid every item on the
+            // fetched page, so scrolling or clicking "Load More" always makes
+            // visible progress until exhausted or capped.
+            while let page = nextPage,
+                  allAssets.count < Self.maxAssets,
+                  scratch.loadGeneration == generation {
+                try Task.checkCancellation()
+                try await fetchPage(page, client: client, generation: generation)
+                if visibleAssets.count > beforeVisible { break }
+                await Task.yield()
+            }
         } catch {
-            // Leave nextPage intact so scrolling can retry on transient errors.
+            // Leave nextPage intact so scrolling or "Load More" can retry.
         }
     }
 
-    private func fetchPage(_ page: Int, client: ImmichClient) async throws {
+    private func fetchPage(_ page: Int, client: ImmichClient, generation: UInt64) async throws {
         let result = try await client.searchAssets(
             page: page, size: ImmichClient.pageSize, order: settings.order.apiValue,
             albumIDs: selection.albumIDs, tagIDs: nil,
@@ -787,21 +883,28 @@ struct LibraryGridView: View {
             visibility: "timeline", withExif: false
         )
         try Task.checkCancellation()
+        guard scratch.loadGeneration == generation else { return }
         let remainingBudget = max(0, Self.maxAssets - allAssets.count)
         var added: [ImmichAsset] = []
         added.reserveCapacity(min(result.assets.items.count, remainingBudget))
-        for item in result.assets.items where (item.type == .image || item.type == .video) && seenIDs.insert(item.id).inserted {
+        for item in result.assets.items where (item.type == .image || item.type == .video) && scratch.seenIDs.insert(item.id).inserted {
             added.append(item)
             if added.count >= remainingBudget { break }
         }
         let baseIndex = allAssets.count
         for (offset, asset) in added.enumerated() {
-            loadOrder[asset.id] = baseIndex + offset
+            scratch.loadOrder[asset.id] = baseIndex + offset
         }
         allAssets += added
-        if !checkedIDs.isEmpty || !albumMemberIDs.isEmpty || added.contains(where: { $0.isFavorite == true }) {
-            let pageStates = AssetStateSeeder.states(for: added, checkedIDs: checkedIDs, albumMemberIDs: albumMemberIDs)
-            for (id, state) in pageStates { states[id] = state }
+        if !scratch.checkedIDs.isEmpty || !scratch.albumMemberIDs.isEmpty || added.contains(where: { $0.isFavorite == true }) {
+            let pageStates = AssetStateSeeder.states(
+                for: added,
+                checkedIDs: scratch.checkedIDs,
+                albumMemberIDs: scratch.albumMemberIDs
+            )
+            var updated = states
+            updated.merge(pageStates) { _, new in new }
+            states = updated
         }
         if let next = result.assets.nextPage, let nextInt = Int(next), nextInt > page,
            allAssets.count < Self.maxAssets {
@@ -814,7 +917,7 @@ struct LibraryGridView: View {
 
     /// Same badges, same rules as the deck — runs at `.utility` priority so
     /// initial thumbnails and UI interaction stay completely responsive.
-    private func seedStates(client: ImmichClient) async {
+    private func seedStates(client: ImmichClient, generation: UInt64) async {
         let tagValues = settings.checkedTagNames + [settings.markTagName]
         let destAlbumID = settings.destinationAlbumID
         let albumIDs = selection.albumIDs
@@ -826,19 +929,23 @@ struct LibraryGridView: View {
             async let membersTask = try? AssetStateSeeder.albumMemberIDs(client: client, albumID: destAlbumID)
             return await (checkedTask ?? [], membersTask ?? [])
         }.value
-        guard !Task.isCancelled else { return }
-        checkedIDs = checked
-        albumMemberIDs = members
+        guard !Task.isCancelled, scratch.loadGeneration == generation else { return }
+        scratch.checkedIDs = checked
+        scratch.albumMemberIDs = members
         states = AssetStateSeeder.states(for: allAssets, checkedIDs: checked, albumMemberIDs: members)
-        if hideCulled { recomputeVisibleAssets() }
+        if hideCulled {
+            recomputeVisibleAssets()
+            loadMoreIfSparse()
+        }
     }
 }
 
-/// Publishes each visible cell's frame in the "grid" coordinate space.
-private struct CellFrameKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
+/// Publishes the single `LazyVGrid` container's bounds in the `"grid"` coordinate space.
+private struct GridBoundsKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
     }
 }
 

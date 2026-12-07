@@ -10,16 +10,20 @@ public typealias PlatformImage = NSImage
 
 /// Limits concurrent image fetches and decodes so mounting 60–150 grid cells
 /// on initial load never stampedes the server, CPU cores, or main thread.
+/// High-priority requests (deck cards, Similar Photos previews) jump ahead of
+/// background grid/sidebar thumbnails so the active photo never stalls behind
+/// a queue of list thumbnails.
 private actor ImageFetchLimiter {
     private let limit: Int
     private var active = 0
-    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+    private var highPriorityWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+    private var normalWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
 
     init(limit: Int) {
         self.limit = limit
     }
 
-    func acquire() async throws {
+    func acquire(highPriority: Bool) async throws {
         try Task.checkCancellation()
         if active < limit {
             active += 1
@@ -30,8 +34,10 @@ private actor ImageFetchLimiter {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
+                } else if highPriority {
+                    highPriorityWaiters.append((id, continuation))
                 } else {
-                    waiters.append((id, continuation))
+                    normalWaiters.append((id, continuation))
                 }
             }
         } onCancel: {
@@ -40,8 +46,13 @@ private actor ImageFetchLimiter {
     }
 
     func release() {
-        while !waiters.isEmpty {
-            let next = waiters.removeFirst()
+        if !highPriorityWaiters.isEmpty {
+            let next = highPriorityWaiters.removeFirst()
+            next.continuation.resume()
+            return
+        }
+        if !normalWaiters.isEmpty {
+            let next = normalWaiters.removeFirst()
             next.continuation.resume()
             return
         }
@@ -49,9 +60,15 @@ private actor ImageFetchLimiter {
     }
 
     private func cancelWaiter(id: UUID) {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        let waiter = waiters.remove(at: index)
-        waiter.continuation.resume(throwing: CancellationError())
+        if let index = highPriorityWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = highPriorityWaiters.remove(at: index)
+            waiter.continuation.resume(throwing: CancellationError())
+            return
+        }
+        if let index = normalWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = normalWaiters.remove(at: index)
+            waiter.continuation.resume(throwing: CancellationError())
+        }
     }
 }
 
@@ -70,15 +87,16 @@ final class ImageLoader: @unchecked Sendable {
     }
 
     private struct InFlightEntry {
+        let id: UUID
         let task: Task<SendableImage, Error>
-        var waiters: Int
+        var waiters: Set<UUID>
     }
 
     private let session: URLSession
-    private let limiter = ImageFetchLimiter(limit: 4)
+    private let limiter = ImageFetchLimiter(limit: 8)
     private let decodedCache: NSCache<NSURL, PlatformImage> = {
         let cache = NSCache<NSURL, PlatformImage>()
-        cache.countLimit = 300
+        cache.countLimit = 600
         cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
@@ -87,14 +105,20 @@ final class ImageLoader: @unchecked Sendable {
     private var inFlight: [URL: InFlightEntry] = [:]
     private var prefetchTasks: [URL: Task<Void, Never>] = [:]
 
-    private init() {
-        // Memory-only: these are the user's private photos fetched with an API
-        // key, so nothing is persisted to disk where it would outlive a sign-out.
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = URLCache(memoryCapacity: 128 * 1024 * 1024, diskCapacity: 0)
-        config.requestCachePolicy = .returnCacheDataElseLoad
-        config.httpMaximumConnectionsPerHost = 8
-        session = URLSession(configuration: config)
+    /// `configuration` is injected by unit tests; production uses `shared`.
+    init(configuration: URLSessionConfiguration? = nil) {
+        if let configuration {
+            session = URLSession(configuration: configuration)
+        } else {
+            // Memory-only: these are the user's private photos fetched with an API
+            // key, so nothing is persisted to disk where it would outlive a sign-out.
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = URLCache(memoryCapacity: 128 * 1024 * 1024, diskCapacity: 0)
+            config.requestCachePolicy = .returnCacheDataElseLoad
+            config.httpMaximumConnectionsPerHost = 8
+            config.timeoutIntervalForRequest = 30
+            session = URLSession(configuration: config)
+        }
     }
 
     /// Synchronous decoded-cache lookup so views can render prefetched cards
@@ -126,28 +150,33 @@ final class ImageLoader: @unchecked Sendable {
         }
         try Task.checkCancellation()
 
-        let task: Task<SendableImage, Error> = lock.withLock {
-            if var existing = inFlight[url] {
-                existing.waiters += 1
+        let waiterID = UUID()
+        let highPriority = url.query()?.contains("size=thumbnail") != true
+        let (entryID, task): (UUID, Task<SendableImage, Error>) = lock.withLock {
+            if var existing = inFlight[url], !existing.task.isCancelled {
+                existing.waiters.insert(waiterID)
                 inFlight[url] = existing
-                return existing.task
+                return (existing.id, existing.task)
             }
             let gen = cacheGeneration
-            let created = Task.detached(priority: .medium) { [self] in
-                try await fetchAndDecode(url: url, apiKey: apiKey, generation: gen)
+            let newID = UUID()
+            let created = Task.detached(priority: highPriority ? .userInitiated : .medium) { [self] in
+                try await fetchAndDecode(url: url, apiKey: apiKey, generation: gen,
+                                         entryID: newID, highPriority: highPriority)
             }
-            inFlight[url] = InFlightEntry(task: created, waiters: 1)
-            return created
+            inFlight[url] = InFlightEntry(id: newID, task: created, waiters: [waiterID])
+            return (newID, created)
         }
 
-        defer { decrementWaiter(for: url, task: task) }
+        defer { removeWaiter(waiterID, for: url, entryID: entryID) }
 
         let result = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
-            // Decrement early on cancellation so scrolling past rows frees
-            // network/decode slots immediately once no view wants this URL.
-            self.cancelIfNoOtherWaiters(for: url, task: task)
+            // Idempotent waiter removal: once the last waiter cancels, immediately
+            // evict and cancel the task so neither the limiter slot nor any new
+            // caller for the same URL is blocked by a doomed task.
+            self.removeWaiter(waiterID, for: url, entryID: entryID)
         }
         return result.value
     }
@@ -165,33 +194,30 @@ final class ImageLoader: @unchecked Sendable {
         }
     }
 
-    private func decrementWaiter(for url: URL, task: Task<SendableImage, Error>) {
-        let shouldCancel: Bool = lock.withLock {
-            guard var entry = inFlight[url], entry.task == task else { return false }
-            entry.waiters = max(0, entry.waiters - 1)
-            if entry.waiters == 0 {
+    private func removeWaiter(_ waiterID: UUID, for url: URL, entryID: UUID) {
+        let taskToCancel: Task<SendableImage, Error>? = lock.withLock {
+            guard var entry = inFlight[url], entry.id == entryID else { return nil }
+            entry.waiters.remove(waiterID)
+            if entry.waiters.isEmpty {
                 inFlight.removeValue(forKey: url)
-                return true
+                return entry.task
             }
             inFlight[url] = entry
-            return false
+            return nil
         }
-        if shouldCancel { task.cancel() }
+        taskToCancel?.cancel()
     }
 
-    private func cancelIfNoOtherWaiters(for url: URL, task: Task<SendableImage, Error>) {
-        let shouldCancel: Bool = lock.withLock {
-            guard let entry = inFlight[url], entry.task == task else { return false }
-            return entry.waiters <= 1
-        }
-        if shouldCancel { task.cancel() }
-    }
-
-    private func fetchAndDecode(url: URL, apiKey: String, generation: UInt64) async throws -> SendableImage {
+    private func fetchAndDecode(url: URL, apiKey: String, generation: UInt64,
+                                entryID: UUID, highPriority: Bool) async throws -> SendableImage {
         defer {
-            lock.withLock { _ = inFlight.removeValue(forKey: url) }
+            lock.withLock {
+                if inFlight[url]?.id == entryID {
+                    inFlight.removeValue(forKey: url)
+                }
+            }
         }
-        try await limiter.acquire()
+        try await limiter.acquire(highPriority: highPriority)
         defer { Task { await limiter.release() } }
         try Task.checkCancellation()
 

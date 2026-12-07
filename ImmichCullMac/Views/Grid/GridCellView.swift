@@ -5,7 +5,7 @@ import SwiftUI
 /// The square is defined by the background rectangle (which takes the column
 /// width); the image is an *overlay* so its `.fill` scaling can't push the cell
 /// wider than its column — that overflow made neighbouring thumbnails overlap.
-struct GridCellView: View {
+struct GridCellView: View, Equatable {
     let asset: ImmichAsset
     let client: ImmichClient?
     let apiKey: String
@@ -15,6 +15,19 @@ struct GridCellView: View {
     /// False in jump-only grids (like `CullOverviewMacView`) so cells don't
     /// display misleading multi-select circles.
     var showSelectionIndicator = true
+
+    nonisolated static func == (lhs: GridCellView, rhs: GridCellView) -> Bool {
+        lhs.asset.id == rhs.asset.id
+            && lhs.asset.type == rhs.asset.type
+            && lhs.asset.isLivePhoto == rhs.asset.isLivePhoto
+            && lhs.asset.originalFileName == rhs.asset.originalFileName
+            && lhs.client?.serverURL == rhs.client?.serverURL
+            && lhs.apiKey == rhs.apiKey
+            && lhs.state == rhs.state
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isCursor == rhs.isCursor
+            && lhs.showSelectionIndicator == rhs.showSelectionIndicator
+    }
 
     var body: some View {
         Rectangle()
@@ -28,7 +41,9 @@ struct GridCellView: View {
                         contentMode: .fill,
                         // Only stills can fall back to the original; a video's
                         // original is a movie file that NSImage can't decode.
-                        fallbackURL: asset.type == .image ? client.originalURL(assetID: asset.id) : nil)
+                        fallbackURL: asset.type == .image ? client.originalURL(assetID: asset.id) : nil,
+                        showSpinner: false,
+                        releaseOnDisappear: true)
                 }
             }
             .clipShape(.rect(cornerRadius: 8))

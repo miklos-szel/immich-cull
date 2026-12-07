@@ -13,7 +13,7 @@ struct SimilarGroupRowView: View {
     var body: some View {
         HStack(spacing: 10) {
             RemoteImageMacView(url: client.thumbnailURL(assetID: thumbnailID, size: "thumbnail"),
-                               apiKey: apiKey, contentMode: .fill)
+                               apiKey: apiKey, contentMode: .fill, showSpinner: false)
                 .frame(width: 44, height: 44)
                 .clipShape(.rect(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 2) {

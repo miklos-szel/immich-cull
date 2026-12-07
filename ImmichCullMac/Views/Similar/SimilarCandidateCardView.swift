@@ -23,6 +23,7 @@ struct SimilarCandidateCardView: View {
             RemoteImageMacView(url: client.thumbnailURL(assetID: asset.id),
                                apiKey: apiKey,
                                contentMode: .fit,
+                               placeholderURL: client.thumbnailURL(assetID: asset.id, size: "thumbnail"),
                                fallbackURL: client.originalURL(assetID: asset.id))
                 .frame(maxWidth: .infinity)
                 .frame(height: imageHeight)

@@ -15,6 +15,11 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.2.1", date: "2026-12-07", changes: [
+            "Fixed the macOS library grid stopping at 500 items instead of loading further pages as you scroll.",
+            "Fixed the macOS app becoming unresponsive while scrolling large libraries by replacing per-cell geometry tracking and per-tile spinners with lightweight layout math and offscreen thumbnail release.",
+            "Fixed photos occasionally appearing blank in Similar Photos by fixing image-loader cancellation deduplication, prioritizing compare previews over background thumbnails, and showing cached thumbnails immediately while full previews load.",
+        ]),
         ReleaseNote(version: "1.2.0", date: "2026-12-07", changes: [
             "New Similar Photos tool: finds shots taken seconds apart that look alike, suggests the best one, and lets you mark rejects and delete them in one batch.",
             "New Duplicates tool: works through Immich's duplicate detection side-by-side, plus “Mark Exact Copies” for groups matching in file size and album membership.",

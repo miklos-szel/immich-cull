@@ -10,20 +10,32 @@ struct RemoteImageMacView: View {
     let url: URL
     let apiKey: String
     var contentMode: ContentMode = .fit
+    /// Optional lower-res URL (e.g. `size=thumbnail`) shown immediately if
+    /// already cached while `url` loads, and used as a last-resort fallback if
+    /// both `url` and `fallbackURL` fail.
+    var placeholderURL: URL?
     var fallbackURL: URL?
+    var showSpinner = true
+    var releaseOnDisappear = false
     var onUnavailable: (() -> Void)?
 
     @State private var image: PlatformImage?
     @State private var didFail = false
 
     init(url: URL, apiKey: String, contentMode: ContentMode = .fit,
-         fallbackURL: URL? = nil, onUnavailable: (() -> Void)? = nil) {
+         placeholderURL: URL? = nil, fallbackURL: URL? = nil, showSpinner: Bool = true,
+         releaseOnDisappear: Bool = false, onUnavailable: (() -> Void)? = nil) {
         self.url = url
         self.apiKey = apiKey
         self.contentMode = contentMode
+        self.placeholderURL = placeholderURL
         self.fallbackURL = fallbackURL
+        self.showSpinner = showSpinner
+        self.releaseOnDisappear = releaseOnDisappear
         self.onUnavailable = onUnavailable
-        _image = State(initialValue: ImageLoader.shared.cachedImage(for: url))
+        let initial = ImageLoader.shared.cachedImage(for: url)
+            ?? placeholderURL.flatMap { ImageLoader.shared.cachedImage(for: $0) }
+        _image = State(initialValue: initial)
     }
 
     var body: some View {
@@ -40,7 +52,7 @@ struct RemoteImageMacView: View {
                             Image(systemName: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                                 .accessibilityLabel("Failed to load image")
-                        } else {
+                        } else if showSpinner {
                             ProgressView()
                                 .controlSize(.small)
                         }
@@ -48,6 +60,17 @@ struct RemoteImageMacView: View {
             }
         }
         .task(id: url) { await load() }
+        .onAppear {
+            if image == nil {
+                image = ImageLoader.shared.cachedImage(for: url)
+                    ?? placeholderURL.flatMap { ImageLoader.shared.cachedImage(for: $0) }
+            }
+        }
+        .onDisappear {
+            if releaseOnDisappear {
+                image = nil
+            }
+        }
     }
 
     private func load() async {
@@ -56,7 +79,11 @@ struct RemoteImageMacView: View {
             image = cached
             return
         }
-        image = nil
+        if let placeholderURL, let cached = ImageLoader.shared.cachedImage(for: placeholderURL) {
+            image = cached
+        } else {
+            image = nil
+        }
 
         if let loaded = await fetch(url, retries: 2) {
             image = loaded
@@ -68,8 +95,15 @@ struct RemoteImageMacView: View {
             return
         }
         if Task.isCancelled { return }
-        didFail = true
-        onUnavailable?()
+        if image == nil, let placeholderURL, let loaded = await fetch(placeholderURL, retries: 1) {
+            image = loaded
+            return
+        }
+        if Task.isCancelled { return }
+        if image == nil {
+            didFail = true
+            onUnavailable?()
+        }
     }
 
     private func fetch(_ url: URL, retries: Int) async -> PlatformImage? {
@@ -79,6 +113,9 @@ struct RemoteImageMacView: View {
                 return try await ImageLoader.shared.image(at: url, apiKey: apiKey)
             } catch ImmichError.notFound {
                 return nil
+            } catch is CancellationError {
+                guard !Task.isCancelled, attempt < retries else { return nil }
+                attempt += 1
             } catch {
                 guard attempt < retries, !Task.isCancelled else { return nil }
                 attempt += 1
