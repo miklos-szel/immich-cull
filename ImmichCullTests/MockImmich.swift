@@ -16,6 +16,8 @@ final class MockImmich: @unchecked Sendable {
         var isTrashed = false
         var livePhotoVideoId: String?
         var fileSize: Int64?
+        var mimeType: String?
+        var cameraMake: String?
     }
 
     struct Request {
@@ -36,6 +38,7 @@ final class MockImmich: @unchecked Sendable {
     private var _failRestore = false
     private var _assetLookupStatus: Int?
     private var _duplicates: [(id: String, members: [String], keep: [String])] = []
+    private var _smartSearchIDs: [String] = []
 
     static let baseURL = URL(string: "https://mock.immich.test")!
 
@@ -66,6 +69,10 @@ final class MockImmich: @unchecked Sendable {
     /// A group `GET /duplicates` reports, as Immich's detection would.
     func addDuplicateGroup(id: String, members: [String], keep: [String] = []) {
         lock.withLock { _duplicates.append((id, members, keep)) }
+    }
+
+    func setSmartSearchResults(_ ids: [String]) {
+        lock.withLock { _smartSearchIDs = ids }
     }
 
     func addAlbum(id: String, name: String, members: [String] = []) {
@@ -197,6 +204,8 @@ final class MockImmich: @unchecked Sendable {
                 return (200, assetJSON(asset))
             case ("POST", ["search", "metadata"]):
                 return (200, search(body))
+            case ("POST", ["search", "smart"]):
+                return (200, smartSearch(body))
             default:
                 return (404, ["message": "unhandled \(method) \(path)"])
             }
@@ -224,6 +233,17 @@ final class MockImmich: @unchecked Sendable {
         return ["assets": ["items": slice.map(assetJSON), "nextPage": next]]
     }
 
+    private func smartSearch(_ body: [String: Any]) -> [String: Any] {
+        let byID = Dictionary(uniqueKeysWithValues: _assets.map { ($0.id, $0) })
+        let items = _smartSearchIDs.compactMap { byID[$0] }.filter { !$0.isTrashed }
+        let page = body["page"] as? Int ?? 1
+        let size = body["size"] as? Int ?? 100
+        let start = min((page - 1) * size, items.count)
+        let slice = items[start..<min(start + size, items.count)]
+        let next: Any = start + size < items.count ? String(page + 1) : NSNull()
+        return ["assets": ["items": slice.map(assetJSON), "nextPage": next]]
+    }
+
     private func upsertTagLocked(_ value: String) -> String {
         if let id = _tags[value] { return id }
         let id = "tag-\(value)"
@@ -242,7 +262,11 @@ final class MockImmich: @unchecked Sendable {
             "isTrashed": asset.isTrashed,
         ]
         if let live = asset.livePhotoVideoId { json["livePhotoVideoId"] = live }
-        if let size = asset.fileSize { json["exifInfo"] = ["fileSizeInByte": size] }
+        if let mimeType = asset.mimeType { json["originalMimeType"] = mimeType }
+        var exif: [String: Any] = [:]
+        if let size = asset.fileSize { exif["fileSizeInByte"] = size }
+        if let make = asset.cameraMake { exif["make"] = make }
+        if !exif.isEmpty { json["exifInfo"] = exif }
         return json
     }
 }

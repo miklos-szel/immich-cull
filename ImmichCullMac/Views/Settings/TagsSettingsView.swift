@@ -61,10 +61,13 @@ struct TagsSettingsView: View {
                 Picker("Bad Photos", selection: $settings.badReviewTagName) {
                     ForEach(markOptions(including: settings.badReviewTagName), id: \.self) { Text($0).tag($0) }
                 }
+                Picker("Bills & Invoices", selection: $settings.billsReviewTagName) {
+                    ForEach(markOptions(including: settings.billsReviewTagName), id: \.self) { Text($0).tag($0) }
+                }
             } header: {
                 Text("Tool review tags")
             } footer: {
-                Text("Keeping photos in Similar Photos, Duplicates, or Bad Photos applies that tool's tag so they aren't offered again unless you enable Offer Already-Reviewed in its toolbar.")
+                Text("Keeping photos in Similar Photos, Duplicates, Bad Photos, or Bills & Invoices applies that tool's tag so they aren't offered again unless you enable Offer Already-Reviewed in its toolbar.")
             }
         }
         .formStyle(.grouped)

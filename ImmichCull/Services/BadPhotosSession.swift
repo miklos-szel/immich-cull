@@ -112,7 +112,10 @@ final class BadPhotosSession {
         totalFlaggedCount = 0
 
         do {
-            try await loadReviewed(tagName: effectiveTag, offerReviewed: tags.offerReviewed)
+            async let reviewedTask: Void = loadReviewed(tagName: effectiveTag, offerReviewed: tags.offerReviewed)
+            async let billsTask = try? client.smartSearchAssets(query: BillsSession.smartSearchQuery, limit: 500)
+            try await reviewedTask
+            let billIDs = Set((await billsTask ?? []).map(\.id))
             let markedIDs = Set(marked.map(\.id))
             let reviewedSnapshot = reviewedIDs
             let skippedCounter = SkippedCounter()
@@ -122,6 +125,8 @@ final class BadPhotosSession {
                 visibility: "timeline", withExif: true
             ) { asset in
                 guard asset.type == .image, !(asset.isTrashed ?? false) else { return false }
+                if ScreenshotDetector.isScreenshot(asset) { return false }
+                if billIDs.contains(asset.id) { return false }
                 if markedIDs.contains(asset.id) { return false }
                 if !tags.offerReviewed, reviewedSnapshot.contains(asset.id) {
                     skippedCounter.increment()

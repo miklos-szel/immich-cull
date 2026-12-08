@@ -32,8 +32,10 @@ final class SettingsStore {
         static let keyBindings = "keyBindings"
         static let similarReviewTagName = "similarReviewTagName"
         static let badReviewTagName = "badReviewTagName"
+        static let billsReviewTagName = "billsReviewTagName"
         static let offerReviewedSimilar = "offerReviewedSimilar"
         static let offerReviewedBad = "offerReviewedBad"
+        static let offerReviewedBills = "offerReviewedBills"
         static let showFilmstrip = "showFilmstrip"
         static let recentAlbumIDs = "recentAlbumIDs"
     }
@@ -147,6 +149,12 @@ final class SettingsStore {
         didSet { UserDefaults.standard.set(badReviewTagName, forKey: Keys.badReviewTagName) }
     }
 
+    /// Tag written to kept or filed photos in Bills & Invoices so reviewed
+    /// items aren't offered again unless `offerReviewedBills` is enabled.
+    var billsReviewTagName: String {
+        didSet { UserDefaults.standard.set(billsReviewTagName, forKey: Keys.billsReviewTagName) }
+    }
+
     /// Per-tool filter: show already-reviewed groups in Similar Photos / Duplicates.
     var offerReviewedSimilar: Bool {
         didSet { UserDefaults.standard.set(offerReviewedSimilar, forKey: Keys.offerReviewedSimilar) }
@@ -155,6 +163,11 @@ final class SettingsStore {
     /// Per-tool filter: show already-reviewed photos in Bad Photos.
     var offerReviewedBad: Bool {
         didSet { UserDefaults.standard.set(offerReviewedBad, forKey: Keys.offerReviewedBad) }
+    }
+
+    /// Per-tool filter: show already-reviewed photos in Bills & Invoices.
+    var offerReviewedBills: Bool {
+        didSet { UserDefaults.standard.set(offerReviewedBills, forKey: Keys.offerReviewedBills) }
     }
 
     /// macOS deck: show the horizontal filmstrip scrubber above the footer (`F`).
@@ -196,6 +209,7 @@ final class SettingsStore {
             Keys.similarPreviewSize: 260.0,
             Keys.similarReviewTagName: "similar-reviewed",
             Keys.badReviewTagName: "bad-reviewed",
+            Keys.billsReviewTagName: "bills-reviewed",
             Keys.showFilmstrip: true,
         ])
 
@@ -230,8 +244,11 @@ final class SettingsStore {
         similarReviewTagName = storedSimilarTag.isEmpty ? "similar-reviewed" : storedSimilarTag
         let storedBadTag = defaults.string(forKey: Keys.badReviewTagName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         badReviewTagName = storedBadTag.isEmpty ? "bad-reviewed" : storedBadTag
+        let storedBillsTag = defaults.string(forKey: Keys.billsReviewTagName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        billsReviewTagName = storedBillsTag.isEmpty ? "bills-reviewed" : storedBillsTag
         offerReviewedSimilar = defaults.bool(forKey: Keys.offerReviewedSimilar)
         offerReviewedBad = defaults.bool(forKey: Keys.offerReviewedBad)
+        offerReviewedBills = defaults.bool(forKey: Keys.offerReviewedBills)
         showFilmstrip = defaults.bool(forKey: Keys.showFilmstrip)
         recentAlbumIDs = defaults.stringArray(forKey: Keys.recentAlbumIDs) ?? []
         if let data = defaults.data(forKey: Keys.keyBindings),

@@ -7,6 +7,7 @@ import Foundation
 final class ToolSessions {
     private var sessions: [SimilarGroupingMode: SimilarPhotosSession] = [:]
     private var badPhotos: BadPhotosSession?
+    private var bills: BillsSession?
 
     func session(for mode: SimilarGroupingMode, client: ImmichClient) -> SimilarPhotosSession {
         if let session = sessions[mode] { return session }
@@ -19,6 +20,13 @@ final class ToolSessions {
         if let badPhotos { return badPhotos }
         let session = BadPhotosSession(client: client)
         badPhotos = session
+        return session
+    }
+
+    func billsSession(client: ImmichClient) -> BillsSession {
+        if let bills { return bills }
+        let session = BillsSession(client: client)
+        bills = session
         return session
     }
 }

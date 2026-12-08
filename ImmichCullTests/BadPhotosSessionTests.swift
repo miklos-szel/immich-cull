@@ -165,4 +165,17 @@ final class BadPhotosSessionTests: XCTestCase {
         XCTAssertEqual(session.marked.map(\.id), [right.id])
         XCTAssertEqual(deck.recentReviewed.last?.id, left.id)
     }
+
+    func testScanExcludesScreenshotsAndBills() async {
+        server.add(.init(id: "blurPhoto", fileName: "IMG_0001.jpg", mimeType: "image/jpeg", cameraMake: "Apple"))
+        server.add(.init(id: "shot", fileName: "Screenshot 2026-06-01.png", mimeType: "image/png"))
+        server.add(.init(id: "pngNoExif", fileName: "IMG_0002.PNG", mimeType: "image/png"))
+        server.add(.init(id: "bill", fileName: "IMG_0003.jpg", mimeType: "image/jpeg", cameraMake: "Apple"))
+        server.setSmartSearchResults(["bill"])
+
+        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+
+        XCTAssertEqual(session.candidates.map(\.id), ["blurPhoto"])
+    }
 }
