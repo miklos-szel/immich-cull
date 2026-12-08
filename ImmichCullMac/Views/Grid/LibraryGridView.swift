@@ -521,6 +521,11 @@ struct LibraryGridView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
+                Button {
+                    markAsCulled(selectedIDs)
+                } label: {
+                    Label("Mark as Culled", systemImage: "checkmark.circle")
+                }
                 Button(role: .destructive) {
                     requestTrash(selectedIDs)
                 } label: {
@@ -675,6 +680,9 @@ struct LibraryGridView: View {
                 openURL(webURL)
             }
         }
+        Button("Mark as Culled", systemImage: "checkmark.circle") {
+            markAsCulled(ids)
+        }
         Divider()
         Button(ids.count == 1 ? String(localized: "Move to Trash…")
                               : String(localized: "Move \(ids.count) Items to Trash…"),
@@ -760,6 +768,28 @@ struct LibraryGridView: View {
                 recomputeVisibleAssets()
                 stats.recordTrashed(count: -targets.count)
                 if phase == .empty, !allAssets.isEmpty { phase = .loaded }
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func markAsCulled(_ targetIDs: Set<String>) {
+        let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
+        guard !ids.isEmpty, let client = settings.client else { return }
+        let tagName = settings.markTagName
+        Task {
+            do {
+                let tag = try await client.upsertTag(value: tagName)
+                try await client.tagAssets(tagID: tag.id, assetIDs: ids)
+                scratch.checkedIDs.formUnion(ids)
+                for id in ids { states[id, default: AssetCullState()].isChecked = true }
+                if hideCulled {
+                    recomputeVisibleAssets()
+                    loadMoreIfSparse()
+                }
+                toast = String(localized: "Marked ^[\(ids.count) item](inflect: true) as \(tagName)")
+                selectedIDs = []
+            } catch {
                 actionError = error.localizedDescription
             }
         }
