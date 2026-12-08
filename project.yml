@@ -56,7 +56,6 @@ targets:
         excludes:
           - BlurAnalyzer.swift
           - BlurScanSession.swift
-          - ScreenshotDetector.swift
     info:
       path: ImmichCullMac/Info.plist
       properties:
@@ -97,7 +96,6 @@ targets:
         excludes:
           - BlurAnalyzer.swift
           - BlurScanSession.swift
-          - ScreenshotDetector.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.ImmichCullTests

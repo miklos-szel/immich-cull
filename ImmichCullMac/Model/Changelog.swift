@@ -15,6 +15,11 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.7.0", date: "2026-12-08", changes: [
+            "New Screenshots tool (sidebar Tools): browse and cull screenshots in the usual way — grid multi-select, inline full-window culling deck, zoom, compare, filmstrip, and local Photos deletion.",
+            "New Bills & Invoices tool (sidebar Tools): finds receipts, bills, and invoices via smart search, with sorting (Best Match, Newest First, Oldest First, Largest First), full-window culling deck, and one-step Move to Album (with undo and dedicated bills-reviewed tag).",
+            "Bad Photos now automatically excludes screenshots and smart-searched bills/invoices so they aren't falsely flagged for low aesthetics or text-heavy sharpness.",
+        ]),
         ReleaseNote(version: "1.6.1", date: "2026-12-08", changes: [
             "Similar Photos and Duplicates: the suggested keeper is now always placed first (#1) so you can compare candidates starting from the system's recommendation.",
         ]),

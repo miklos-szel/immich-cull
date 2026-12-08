@@ -797,6 +797,13 @@ struct LibraryGridView: View {
         }
         do {
             try await fetchPage(1, client: client, generation: generation)
+            var pagesFetched = 1
+            while allAssets.isEmpty, let page = nextPage, pagesFetched < 20,
+                  scratch.loadGeneration == generation {
+                try Task.checkCancellation()
+                try await fetchPage(page, client: client, generation: generation)
+                pagesFetched += 1
+            }
             guard scratch.loadGeneration == generation else { return }
             phase = allAssets.isEmpty ? .empty : .loaded
 
@@ -880,14 +887,14 @@ struct LibraryGridView: View {
             page: page, size: ImmichClient.pageSize, order: settings.order.apiValue,
             albumIDs: selection.albumIDs, tagIDs: nil,
             isNotInAlbum: selection.isNotInAlbum ? true : nil,
-            visibility: "timeline", withExif: false
+            visibility: "timeline", withExif: selection.needsExif
         )
         try Task.checkCancellation()
         guard scratch.loadGeneration == generation else { return }
         let remainingBudget = max(0, Self.maxAssets - allAssets.count)
         var added: [ImmichAsset] = []
         added.reserveCapacity(min(result.assets.items.count, remainingBudget))
-        for item in result.assets.items where (item.type == .image || item.type == .video) && scratch.seenIDs.insert(item.id).inserted {
+        for item in result.assets.items where selection.includesAsset(item) && scratch.seenIDs.insert(item.id).inserted {
             added.append(item)
             if added.count >= remainingBudget { break }
         }

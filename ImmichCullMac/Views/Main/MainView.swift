@@ -12,6 +12,8 @@ enum SidebarItem: Hashable {
     case similarPhotos
     case duplicates
     case badPhotos
+    case screenshots
+    case billsInvoices
 }
 
 /// A request to open the culling deck for a selection, optionally at a photo.
@@ -38,6 +40,9 @@ struct MainView: View {
     @State private var isCullingBadPhotos = false
     @State private var badPhotosStartID: String?
     @State private var badPhotosRevealID: String?
+    @State private var isCullingBills = false
+    @State private var billsStartID: String?
+    @State private var billsRevealID: String?
     @State private var showTrash = false
     /// After culling, the asset the grid should scroll back to.
     @State private var revealAssetID: String?
@@ -81,6 +86,21 @@ struct MainView: View {
                         isCullingBadPhotos = false
                     }
                 )
+            } else if isCullingBills, let client = settings.client {
+                BillsCullMacView(
+                    session: toolSessions.billsSession(client: client),
+                    albums: displayAlbums,
+                    startAssetID: billsStartID,
+                    onTrashed: { trashed in
+                        trashCount += trashed
+                        refreshAlbums()
+                    },
+                    onClose: { revealID in
+                        billsRevealID = revealID
+                        billsStartID = nil
+                        isCullingBills = false
+                    }
+                )
             } else {
                 NavigationSplitView {
                     sidebar
@@ -92,6 +112,7 @@ struct MainView: View {
                     lastGridFilter = nil
                     revealAssetID = nil
                     badPhotosRevealID = nil
+                    billsRevealID = nil
                 }
             }
         }
@@ -151,6 +172,10 @@ struct MainView: View {
                     .tag(SidebarItem.duplicates)
                 Label("Bad Photos", systemImage: "photo.badge.exclamationmark")
                     .tag(SidebarItem.badPhotos)
+                Label("Screenshots", systemImage: "camera.viewfinder")
+                    .tag(SidebarItem.screenshots)
+                Label("Bills & Invoices", systemImage: "doc.text.viewfinder")
+                    .tag(SidebarItem.billsInvoices)
             }
             Section("Albums") {
                 ForEach(sidebarAlbums) { album in
@@ -235,6 +260,17 @@ struct MainView: View {
                 refreshAlbums()
             }
             .id(SidebarItem.badPhotos)
+        } else if selection == .billsInvoices, let client = settings.client {
+            BillsMacView(session: toolSessions.billsSession(client: client),
+                         albums: displayAlbums,
+                         revealID: billsRevealID) { startID in
+                billsStartID = startID
+                isCullingBills = true
+            } onTrashed: { trashed in
+                trashCount += trashed
+                refreshAlbums()
+            }
+            .id(SidebarItem.billsInvoices)
         } else if let selection, let mode = toolMode(for: selection), let client = settings.client {
             SimilarPhotosMacView(mode: mode, session: toolSessions.session(for: mode, client: client),
                                  albums: displayAlbums) { trashed in
@@ -263,7 +299,8 @@ struct MainView: View {
         case .entireLibrary: .entireLibrary
         case .notInAnyAlbum: .notInAnyAlbum
         case .album(let id): albums.first { $0.id == id }.map { .albums([$0]) }
-        case .similarPhotos, .duplicates, .badPhotos: nil
+        case .screenshots: .screenshots
+        case .similarPhotos, .duplicates, .badPhotos, .billsInvoices: nil
         }
     }
 

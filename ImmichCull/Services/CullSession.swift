@@ -236,7 +236,7 @@ final class CullSession {
                     visibility: "timeline"
                 )
                 for item in result.assets.items where seen.insert(item.id).inserted {
-                    if (item.type == .image || item.type == .video) && !excluded.contains(item.id) {
+                    if selection.includesAsset(item) && !excluded.contains(item.id) {
                         assets.append(item)
                         if assets.count >= Self.maxAssets { break }
                     }
@@ -302,7 +302,7 @@ final class CullSession {
                     let budget = max(0, Self.maxAssets - self.allAssets.count)
                     var added: [ImmichAsset] = []
                     for item in result.assets.items where seen.insert(item.id).inserted {
-                        guard (item.type == .image || item.type == .video),
+                        guard self.selection.includesAsset(item),
                               !excludedIDs.contains(item.id),
                               !self.loadedAssetIDs.contains(item.id) else { continue }
                         added.append(item)
@@ -515,8 +515,8 @@ final class CullSession {
             albumIDs: selection.albumIDs, tagIDs: nil, order: order.apiValue,
             limit: min(Self.maxAssets, remaining),
             isNotInAlbum: selection.isNotInAlbum ? true : nil, visibility: "timeline"
-        ) { asset in
-            (asset.type == .image || asset.type == .video) && culled.contains(asset.id) && !known.contains(asset.id)
+        ) { [selection] asset in
+            selection.includesAsset(asset) && culled.contains(asset.id) && !known.contains(asset.id)
         }
         let states = AssetStateSeeder.states(for: fetched, checkedIDs: culled, albumMemberIDs: albumMemberIDs)
         for (index, asset) in fetched.enumerated() {
