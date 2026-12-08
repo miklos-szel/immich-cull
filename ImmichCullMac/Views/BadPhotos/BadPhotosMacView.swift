@@ -34,7 +34,9 @@ struct BadPhotosMacView: View {
     @State private var gridWidth: CGFloat = 0
     @State private var columnCount = 1
     @State private var confirmDeleteAll = false
+    @State private var showMovePicker = false
     @State private var isDeleting = false
+    @State private var isMoving = false
     @State private var actionError: String?
     @State private var toast: String?
     @FocusState private var gridFocused: Bool
@@ -360,6 +362,22 @@ struct BadPhotosMacView: View {
                     keepSelected()
                 }
                 .help("Keep selected photos and hide them from future scans (K)")
+                Button("Move to Album…", systemImage: "folder") {
+                    showMovePicker.toggle()
+                }
+                .disabled(albums.isEmpty || isDeleting || isMoving)
+                .popover(isPresented: $showMovePicker, arrowEdge: .top) {
+                    QuickAlbumPickerMacView(
+                        albums: albums,
+                        recentAlbumIDs: settings.recentAlbumIDs,
+                        onSelect: { album in
+                            showMovePicker = false
+                            let targets = session.candidates.filter { selectedIDs.contains($0.id) }.map(\.asset)
+                            move(targets, to: album)
+                        },
+                        onDismiss: { showMovePicker = false }
+                    )
+                }
                 Button(role: .destructive) {
                     markSelected()
                 } label: {
@@ -506,6 +524,15 @@ struct BadPhotosMacView: View {
                                   : String(localized: "Keep \(targets.count) Photos (Mark Reviewed)"),
                systemImage: "checkmark.circle") {
             keepAssets(targets)
+        }
+        Menu("Move to Album") {
+            if albums.isEmpty {
+                Text("No albums on server")
+            } else {
+                ForEach(albums) { album in
+                    Button(album.displayName) { move(targets, to: album) }
+                }
+            }
         }
         if let webURL = settings.serverURL?.appending(path: "photos/\(candidate.asset.id)") {
             Button("Open in Immich Web", systemImage: "safari") { openURL(webURL) }
@@ -691,6 +718,30 @@ struct BadPhotosMacView: View {
         selectedIDs = []
         await session.scan(in: session.scope, sensitivity: session.sensitivity, tags: reviewTags)
         if session.phase == .ready { session.lastScanKey = key }
+    }
+
+    private func move(_ targets: [ImmichAsset], to album: ImmichAlbum) {
+        guard !targets.isEmpty, !isMoving, let client = settings.client else { return }
+        let ids = targets.map(\.id)
+        isMoving = true
+        Task {
+            defer { isMoving = false }
+            do {
+                try await client.addAssets(toAlbum: album.id, ids: ids)
+                if case .albums(let sourceAlbums) = session.scope {
+                    for source in sourceAlbums where source.id != album.id {
+                        try await client.removeAssets(fromAlbum: source.id, ids: ids)
+                    }
+                }
+                settings.recordRecentAlbum(album.id)
+                session.markAsReviewed(targets)
+                selectedIDs.subtract(ids)
+                onTrashed(0)
+                toast = String(localized: "Moved ^[\(ids.count) item](inflect: true) to \(album.displayName)")
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
     }
 
     private var subtitle: String {

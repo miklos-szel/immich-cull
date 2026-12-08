@@ -15,6 +15,9 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.9.0", date: "2026-12-08", changes: [
+            "Grid Move to Album across every view: Entire Library, Not in Any Album, every Album, Screenshots, Bills & Invoices, and Bad Photos now support moving selected items to any album via the searchable picker or context menu (removing them from the source album/pile).",
+        ]),
         ReleaseNote(version: "1.8.0", date: "2026-12-08", changes: [
             "Screenshots and Bills & Invoices: added configurable Screenshots album and Invoices album in Settings → Albums for one-click (and shortcut) moving out of either tool, plus Move to Album… from the Screenshots grid.",
             "Browse grids (including Screenshots): added Mark as Culled for selected items in the selection bar and context menu.",

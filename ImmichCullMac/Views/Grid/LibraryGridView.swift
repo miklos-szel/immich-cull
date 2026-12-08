@@ -481,45 +481,29 @@ struct LibraryGridView: View {
                     Label(selectionAllFavorited ? "Unfavorite" : "Favorite",
                           systemImage: selectionAllFavorited ? "heart.slash" : "heart")
                 }
-                if selection == .screenshots {
-                    if let target = configuredScreenshotsAlbum {
-                        Button {
-                            move(selectedIDs, to: target)
-                        } label: {
-                            Label("Move to \(target.displayName)", systemImage: "folder.badge.plus")
-                        }
-                    }
+                if selection == .screenshots, let target = configuredScreenshotsAlbum {
                     Button {
-                        showMovePicker.toggle()
+                        move(selectedIDs, to: target)
                     } label: {
-                        Label("Move to Album…", systemImage: "folder")
+                        Label("Move to \(target.displayName)", systemImage: "folder.badge.plus")
                     }
-                    .disabled(addableAlbums.isEmpty)
-                    .popover(isPresented: $showMovePicker, arrowEdge: .top) {
-                        QuickAlbumPickerMacView(
-                            albums: addableAlbums,
-                            recentAlbumIDs: settings.recentAlbumIDs,
-                            onSelect: { album in
-                                showMovePicker = false
-                                move(selectedIDs, to: album)
-                            },
-                            onDismiss: { showMovePicker = false }
-                        )
-                    }
-                } else {
-                    Menu {
-                        if addableAlbums.isEmpty {
-                            Text("No other albums")
-                        } else {
-                            ForEach(addableAlbums) { album in
-                                Button(album.displayName) { add(selectedIDs, to: album) }
-                            }
-                        }
-                    } label: {
-                        Label("Add to Album", systemImage: "rectangle.stack.badge.plus")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                }
+                Button {
+                    showMovePicker.toggle()
+                } label: {
+                    Label("Move to Album…", systemImage: "folder")
+                }
+                .disabled(addableAlbums.isEmpty)
+                .popover(isPresented: $showMovePicker, arrowEdge: .top) {
+                    QuickAlbumPickerMacView(
+                        albums: addableAlbums,
+                        recentAlbumIDs: settings.recentAlbumIDs,
+                        onSelect: { album in
+                            showMovePicker = false
+                            move(selectedIDs, to: album)
+                        },
+                        onDismiss: { showMovePicker = false }
+                    )
                 }
                 Button {
                     markAsCulled(selectedIDs)
@@ -649,29 +633,17 @@ struct LibraryGridView: View {
         Button(isFav ? "Unfavorite" : "Favorite", systemImage: isFav ? "heart.slash" : "heart") {
             setFavorite(!isFav, for: ids)
         }
-        if selection == .screenshots {
-            if let target = configuredScreenshotsAlbum {
-                Button("Move to \(target.displayName)", systemImage: "folder.badge.plus") {
-                    move(ids, to: target)
-                }
+        if selection == .screenshots, let target = configuredScreenshotsAlbum {
+            Button("Move to \(target.displayName)", systemImage: "folder.badge.plus") {
+                move(ids, to: target)
             }
-            Menu("Move to Album") {
-                if addableAlbums.isEmpty {
-                    Text("No other albums")
-                } else {
-                    ForEach(addableAlbums) { album in
-                        Button(album.displayName) { move(ids, to: album) }
-                    }
-                }
-            }
-        } else {
-            Menu("Add to Album") {
-                if addableAlbums.isEmpty {
-                    Text("No other albums")
-                } else {
-                    ForEach(addableAlbums) { album in
-                        Button(album.displayName) { add(ids, to: album) }
-                    }
+        }
+        Menu("Move to Album") {
+            if addableAlbums.isEmpty {
+                Text("No other albums")
+            } else {
+                ForEach(addableAlbums) { album in
+                    Button(album.displayName) { move(ids, to: album) }
                 }
             }
         }
@@ -853,12 +825,24 @@ struct LibraryGridView: View {
         Task {
             do {
                 try await client.addAssets(toAlbum: album.id, ids: ids)
+                if case .albums(let sourceAlbums) = selection {
+                    for source in sourceAlbums where source.id != album.id {
+                        try await client.removeAssets(fromAlbum: source.id, ids: ids)
+                    }
+                }
                 settings.recordRecentAlbum(album.id)
                 let movedSet = Set(ids)
-                allAssets.removeAll { movedSet.contains($0.id) }
-                recomputeVisibleAssets()
-                selectedIDs.subtract(movedSet)
-                if allAssets.isEmpty, nextPage == nil { phase = .empty }
+                if case .entireLibrary = selection {
+                    if album.id == settings.destinationAlbumID {
+                        for id in ids { states[id, default: AssetCullState()].isInDestinationAlbum = true }
+                    }
+                    selectedIDs.subtract(movedSet)
+                } else {
+                    allAssets.removeAll { movedSet.contains($0.id) }
+                    recomputeVisibleAssets()
+                    selectedIDs.subtract(movedSet)
+                    if allAssets.isEmpty, nextPage == nil { phase = .empty }
+                }
                 toast = String(localized: "Moved ^[\(ids.count) item](inflect: true) to \(album.displayName)")
                 onChanged(0)
             } catch {

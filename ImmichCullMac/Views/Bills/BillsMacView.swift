@@ -636,6 +636,7 @@ struct BillsMacView: View {
                 try await session.moveToAlbum(targets, album: album)
                 settings.recordRecentAlbum(album.id)
                 selectedIDs.subtract(targets.map(\.id))
+                onTrashed(0)
                 toast = String(localized: "Moved ^[\(targets.count) item](inflect: true) to \(album.displayName)")
             } catch {
                 actionError = error.localizedDescription
