@@ -8,32 +8,59 @@ struct AlbumSettingsView: View {
         @Bindable var settings = settings
         Form {
             Section {
-                Picker("Album", selection: $settings.destinationAlbumID) {
-                    Text("None").tag("")
-                    if !settings.destinationAlbumID.isEmpty,
-                       !albums.contains(where: { $0.id == settings.destinationAlbumID }) {
-                        Text(settings.destinationAlbumName.isEmpty ? settings.destinationAlbumID : settings.destinationAlbumName)
-                            .tag(settings.destinationAlbumID)
-                    }
-                    ForEach(albums) { album in
-                        Text(album.displayName).tag(album.id)
-                    }
-                }
-                .onChange(of: settings.destinationAlbumID) { _, id in
-                    if let match = albums.first(where: { $0.id == id }) {
-                        settings.destinationAlbumName = match.displayName
-                    } else if id.isEmpty {
-                        settings.destinationAlbumName = ""
-                    }
-                }
+                albumPicker(
+                    title: "Album",
+                    albumID: $settings.destinationAlbumID,
+                    albumName: $settings.destinationAlbumName
+                )
             } header: {
                 Text("Destination album")
             } footer: {
                 Text("The “Add to Album” action files photos and videos into this album.")
             }
+
+            Section {
+                albumPicker(
+                    title: "Screenshots album",
+                    albumID: $settings.screenshotsAlbumID,
+                    albumName: $settings.screenshotsAlbumName
+                )
+                albumPicker(
+                    title: "Invoices album",
+                    albumID: $settings.invoicesAlbumID,
+                    albumName: $settings.invoicesAlbumName
+                )
+            } header: {
+                Text("Tool albums")
+            } footer: {
+                Text("Moving screenshots or bills & invoices files them into these albums with one click.")
+            }
         }
         .formStyle(.grouped)
         .task { await loadAlbums() }
+    }
+
+    private func albumPicker(title: LocalizedStringKey,
+                             albumID: Binding<String>,
+                             albumName: Binding<String>) -> some View {
+        Picker(title, selection: albumID) {
+            Text("None").tag("")
+            if !albumID.wrappedValue.isEmpty,
+               !albums.contains(where: { $0.id == albumID.wrappedValue }) {
+                Text(albumName.wrappedValue.isEmpty ? albumID.wrappedValue : albumName.wrappedValue)
+                    .tag(albumID.wrappedValue)
+            }
+            ForEach(albums) { album in
+                Text(album.displayName).tag(album.id)
+            }
+        }
+        .onChange(of: albumID.wrappedValue) { _, id in
+            if let match = albums.first(where: { $0.id == id }) {
+                albumName.wrappedValue = match.displayName
+            } else if id.isEmpty {
+                albumName.wrappedValue = ""
+            }
+        }
     }
 
     private func loadAlbums() async {

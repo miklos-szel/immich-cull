@@ -182,7 +182,9 @@ final class CullSession {
         self.stats = stats
         order = settings.order
         self.mediaFilter = mediaFilter ?? settings.mediaFilter
-        destinationAlbumID = settings.destinationAlbumID
+        destinationAlbumID = (selection == .screenshots && !settings.screenshotsAlbumID.isEmpty)
+            ? settings.screenshotsAlbumID
+            : settings.destinationAlbumID
         offersCulled = settings.reOfferChecked
         checkedTagNames = settings.checkedTagNames
         markTagName = settings.markTagName

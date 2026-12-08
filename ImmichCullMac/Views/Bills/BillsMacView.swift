@@ -414,6 +414,11 @@ struct BillsMacView: View {
 
     // MARK: Selection Bar & Toolbar
 
+    private var configuredInvoicesAlbum: ImmichAlbum? {
+        guard !settings.invoicesAlbumID.isEmpty else { return nil }
+        return albums.first { $0.id == settings.invoicesAlbumID }
+    }
+
     private var selectionBar: some View {
         HStack(spacing: 12) {
             if selectedIDs.isEmpty {
@@ -424,7 +429,15 @@ struct BillsMacView: View {
                 Text("^[\(selectedIDs.count) selected](inflect: true)")
                     .font(.callout.monospacedDigit())
 
-                Button("Move to Album…", systemImage: "folder.badge.plus") {
+                if let target = configuredInvoicesAlbum {
+                    Button("Move to \(target.displayName)", systemImage: "folder.badge.plus") {
+                        moveSelected(to: target)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isDeleting || isMoving)
+                }
+
+                Button("Move to Album…", systemImage: "folder") {
                     showMovePicker.toggle()
                 }
                 .disabled(albums.isEmpty || isDeleting || isMoving)
@@ -547,6 +560,11 @@ struct BillsMacView: View {
         let targets = contextTargets(for: asset)
         Button("Cull from Here", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") {
             onStartCull(asset.id)
+        }
+        if let target = configuredInvoicesAlbum {
+            Button("Move to \(target.displayName)", systemImage: "folder.badge.plus") {
+                move(targets, to: target)
+            }
         }
         Menu("Move to Album") {
             if albums.isEmpty {

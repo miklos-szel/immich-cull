@@ -25,6 +25,11 @@ struct BillsDeckMacView: View {
     @State private var dragDelta: CGSize = .zero
     @State private var hudFeedback: (id: UUID, label: String, icon: String, tint: Color)?
 
+    private var configuredInvoicesAlbum: ImmichAlbum? {
+        guard !settings.invoicesAlbumID.isEmpty else { return nil }
+        return albums.first { $0.id == settings.invoicesAlbumID }
+    }
+
     private var comparePeer: (asset: ImmichAsset, isNext: Bool)? {
         if let next = deck.upNext { return (next, true) }
         if let prev = deck.priorReviewed { return (prev, false) }
@@ -148,6 +153,11 @@ struct BillsDeckMacView: View {
                     .gesture(isZoomed ? panGesture(in: geo.size) : nil)
                     .onTapGesture(count: 2) { toggleZoom() }
                     .contextMenu {
+                        if let target = configuredInvoicesAlbum {
+                            Button("Move to \(target.displayName)", systemImage: "folder.badge.plus") {
+                                moveCurrent(to: target)
+                            }
+                        }
                         Menu("Move to Album") {
                             ForEach(albums) { album in
                                 Button(album.displayName) { moveCurrent(to: album) }
@@ -318,10 +328,20 @@ struct BillsDeckMacView: View {
                 .disabled(deck.current == nil || isMoving)
                 .help("Keep & tag reviewed (\(settings.shortcut(for: .nextImage).displayString) / K)")
 
+                if let target = configuredInvoicesAlbum {
+                    Button {
+                        moveCurrent(to: target)
+                    } label: {
+                        Label("Move to \(target.displayName)", systemImage: "folder.badge.plus")
+                    }
+                    .disabled(deck.current == nil || isMoving)
+                    .help("Move to \(target.displayName) (\(settings.shortcut(for: .saveToAlbum).displayString))")
+                }
+
                 Button {
                     showAlbumPicker.toggle()
                 } label: {
-                    Label("Move to Album", systemImage: "folder.badge.plus")
+                    Label("Move to Album…", systemImage: "folder")
                 }
                 .disabled(deck.current == nil || albums.isEmpty || isMoving)
                 .help("Move to another album (⇧A)")
@@ -473,6 +493,10 @@ struct BillsDeckMacView: View {
         }
         if settings.matches(press, .undo) {
             undoAction()
+            return .handled
+        }
+        if settings.matches(press, .saveToAlbum), let target = configuredInvoicesAlbum {
+            moveCurrent(to: target)
             return .handled
         }
         if press.modifiers == .shift && press.characters.lowercased() == "a" {

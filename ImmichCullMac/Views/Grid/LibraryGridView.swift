@@ -77,6 +77,7 @@ struct LibraryGridView: View {
     @State private var gridWidth: CGFloat = 0
     @State private var columnCount = 1
     @State private var confirmTrash = false
+    @State private var showMovePicker = false
     /// What the pending confirmation will trash: the selection, or the one
     /// photo a context menu was opened on.
     @State private var trashTargetIDs: Set<String> = []
@@ -480,19 +481,46 @@ struct LibraryGridView: View {
                     Label(selectionAllFavorited ? "Unfavorite" : "Favorite",
                           systemImage: selectionAllFavorited ? "heart.slash" : "heart")
                 }
-                Menu {
-                    if addableAlbums.isEmpty {
-                        Text("No other albums")
-                    } else {
-                        ForEach(addableAlbums) { album in
-                            Button(album.displayName) { add(selectedIDs, to: album) }
+                if selection == .screenshots {
+                    if let target = configuredScreenshotsAlbum {
+                        Button {
+                            move(selectedIDs, to: target)
+                        } label: {
+                            Label("Move to \(target.displayName)", systemImage: "folder.badge.plus")
                         }
                     }
-                } label: {
-                    Label("Add to Album", systemImage: "rectangle.stack.badge.plus")
+                    Button {
+                        showMovePicker.toggle()
+                    } label: {
+                        Label("Move to Album…", systemImage: "folder")
+                    }
+                    .disabled(addableAlbums.isEmpty)
+                    .popover(isPresented: $showMovePicker, arrowEdge: .top) {
+                        QuickAlbumPickerMacView(
+                            albums: addableAlbums,
+                            recentAlbumIDs: settings.recentAlbumIDs,
+                            onSelect: { album in
+                                showMovePicker = false
+                                move(selectedIDs, to: album)
+                            },
+                            onDismiss: { showMovePicker = false }
+                        )
+                    }
+                } else {
+                    Menu {
+                        if addableAlbums.isEmpty {
+                            Text("No other albums")
+                        } else {
+                            ForEach(addableAlbums) { album in
+                                Button(album.displayName) { add(selectedIDs, to: album) }
+                            }
+                        }
+                    } label: {
+                        Label("Add to Album", systemImage: "rectangle.stack.badge.plus")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
                 Button(role: .destructive) {
                     requestTrash(selectedIDs)
                 } label: {
@@ -616,12 +644,29 @@ struct LibraryGridView: View {
         Button(isFav ? "Unfavorite" : "Favorite", systemImage: isFav ? "heart.slash" : "heart") {
             setFavorite(!isFav, for: ids)
         }
-        Menu("Add to Album") {
-            if addableAlbums.isEmpty {
-                Text("No other albums")
-            } else {
-                ForEach(addableAlbums) { album in
-                    Button(album.displayName) { add(ids, to: album) }
+        if selection == .screenshots {
+            if let target = configuredScreenshotsAlbum {
+                Button("Move to \(target.displayName)", systemImage: "folder.badge.plus") {
+                    move(ids, to: target)
+                }
+            }
+            Menu("Move to Album") {
+                if addableAlbums.isEmpty {
+                    Text("No other albums")
+                } else {
+                    ForEach(addableAlbums) { album in
+                        Button(album.displayName) { move(ids, to: album) }
+                    }
+                }
+            }
+        } else {
+            Menu("Add to Album") {
+                if addableAlbums.isEmpty {
+                    Text("No other albums")
+                } else {
+                    ForEach(addableAlbums) { album in
+                        Button(album.displayName) { add(ids, to: album) }
+                    }
                 }
             }
         }
@@ -748,6 +793,11 @@ struct LibraryGridView: View {
         return albums.filter { !current.contains($0.id) }
     }
 
+    private var configuredScreenshotsAlbum: ImmichAlbum? {
+        guard !settings.screenshotsAlbumID.isEmpty else { return nil }
+        return albums.first { $0.id == settings.screenshotsAlbumID }
+    }
+
     private func add(_ targetIDs: Set<String>, to album: ImmichAlbum) {
         let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
         guard !ids.isEmpty, let client = settings.client else { return }
@@ -760,6 +810,26 @@ struct LibraryGridView: View {
                 }
                 toast = "Added \(ids.count) to \(album.displayName)"
                 selectedIDs = []
+                onChanged(0)
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func move(_ targetIDs: Set<String>, to album: ImmichAlbum) {
+        let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
+        guard !ids.isEmpty, let client = settings.client else { return }
+        Task {
+            do {
+                try await client.addAssets(toAlbum: album.id, ids: ids)
+                settings.recordRecentAlbum(album.id)
+                let movedSet = Set(ids)
+                allAssets.removeAll { movedSet.contains($0.id) }
+                recomputeVisibleAssets()
+                selectedIDs.subtract(movedSet)
+                if allAssets.isEmpty, nextPage == nil { phase = .empty }
+                toast = String(localized: "Moved ^[\(ids.count) item](inflect: true) to \(album.displayName)")
                 onChanged(0)
             } catch {
                 actionError = error.localizedDescription
@@ -926,7 +996,9 @@ struct LibraryGridView: View {
     /// initial thumbnails and UI interaction stay completely responsive.
     private func seedStates(client: ImmichClient, generation: UInt64) async {
         let tagValues = settings.checkedTagNames + [settings.markTagName]
-        let destAlbumID = settings.destinationAlbumID
+        let destAlbumID = (selection == .screenshots && !settings.screenshotsAlbumID.isEmpty)
+            ? settings.screenshotsAlbumID
+            : settings.destinationAlbumID
         let albumIDs = selection.albumIDs
         let notInAlbum = selection.isNotInAlbum ? true : nil
         let (checked, members) = await Task.detached(priority: .utility) { () -> (Set<String>, Set<String>) in

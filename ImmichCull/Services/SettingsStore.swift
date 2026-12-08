@@ -38,6 +38,10 @@ final class SettingsStore {
         static let offerReviewedBills = "offerReviewedBills"
         static let showFilmstrip = "showFilmstrip"
         static let recentAlbumIDs = "recentAlbumIDs"
+        static let screenshotsAlbumID = "screenshotsAlbumID"
+        static let screenshotsAlbumName = "screenshotsAlbumName"
+        static let invoicesAlbumID = "invoicesAlbumID"
+        static let invoicesAlbumName = "invoicesAlbumName"
     }
 
     @ObservationIgnored private var cachedClient: (url: URL, apiKey: String, client: ImmichClient)?
@@ -175,6 +179,22 @@ final class SettingsStore {
         didSet { UserDefaults.standard.set(showFilmstrip, forKey: Keys.showFilmstrip) }
     }
 
+    /// Destination album for the Screenshots tool.
+    var screenshotsAlbumID: String {
+        didSet { UserDefaults.standard.set(screenshotsAlbumID, forKey: Keys.screenshotsAlbumID) }
+    }
+    var screenshotsAlbumName: String {
+        didSet { UserDefaults.standard.set(screenshotsAlbumName, forKey: Keys.screenshotsAlbumName) }
+    }
+
+    /// Destination album for the Bills & Invoices tool.
+    var invoicesAlbumID: String {
+        didSet { UserDefaults.standard.set(invoicesAlbumID, forKey: Keys.invoicesAlbumID) }
+    }
+    var invoicesAlbumName: String {
+        didSet { UserDefaults.standard.set(invoicesAlbumName, forKey: Keys.invoicesAlbumName) }
+    }
+
     /// Recently used album IDs for the deck's Quick Album Picker (most recent first).
     var recentAlbumIDs: [String] {
         didSet { UserDefaults.standard.set(recentAlbumIDs, forKey: Keys.recentAlbumIDs) }
@@ -226,6 +246,10 @@ final class SettingsStore {
         order = CullOrder(rawValue: defaults.string(forKey: Keys.order) ?? "") ?? .newestFirst
         destinationAlbumID = defaults.string(forKey: Keys.destinationAlbumID) ?? ""
         destinationAlbumName = defaults.string(forKey: Keys.destinationAlbumName) ?? ""
+        screenshotsAlbumID = defaults.string(forKey: Keys.screenshotsAlbumID) ?? ""
+        screenshotsAlbumName = defaults.string(forKey: Keys.screenshotsAlbumName) ?? ""
+        invoicesAlbumID = defaults.string(forKey: Keys.invoicesAlbumID) ?? ""
+        invoicesAlbumName = defaults.string(forKey: Keys.invoicesAlbumName) ?? ""
         reOfferChecked = defaults.bool(forKey: Keys.reOfferChecked)
         (checkedTagNames, markTagName) = Self.loadTagSettings(from: defaults)
         // Defaults to .system, i.e. follow the device appearance.

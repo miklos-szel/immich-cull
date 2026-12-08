@@ -15,6 +15,9 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.7.1", date: "2026-12-08", changes: [
+            "Screenshots and Bills & Invoices: added configurable Screenshots album and Invoices album in Settings → Albums for one-click (and shortcut) moving out of either tool, plus Move to Album… from the Screenshots grid.",
+        ]),
         ReleaseNote(version: "1.7.0", date: "2026-12-08", changes: [
             "New Screenshots tool (sidebar Tools): browse and cull screenshots in the usual way — grid multi-select, inline full-window culling deck, zoom, compare, filmstrip, and local Photos deletion.",
             "New Bills & Invoices tool (sidebar Tools): finds receipts, bills, and invoices via smart search, with sorting (Best Match, Newest First, Oldest First, Largest First), full-window culling deck, and one-step Move to Album (with undo and dedicated bills-reviewed tag).",
