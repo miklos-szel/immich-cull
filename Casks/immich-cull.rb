@@ -1,6 +1,6 @@
 cask "immich-cull" do
-  version "1.6.0"
-  sha256 "9e6165614f0e8f9d2f9e984a67175b4db2fab5fd8356af2e8bec492ec82fe43b"
+  version "1.6.1"
+  sha256 "4494f27677e6675e50bfd6e9c10da9819c721503b7d0f55e73a6fefac857234f"
 
   url "https://github.com/miklos-szel/immich-cull/releases/download/v#{version}/ImmichCull-#{version}.dmg"
   name "immich-cull"

@@ -42,6 +42,16 @@
       },
       "versions": [
         {
+          "version": "1.6.1",
+          "buildVersion": "14",
+          "date": "2026-12-08",
+          "localizedDescription": "immich-cull 1.6.1",
+          "downloadURL": "https://github.com/miklos-szel/immich-cull/releases/download/v1.6.1/ImmichCull.ipa",
+          "size": 4097431,
+          "sha256": "45b364ea1975d61daae2d77c115b805069b0b014eea016db86527494a2be6711",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.6.0",
           "buildVersion": "13",
           "date": "2026-12-08",
