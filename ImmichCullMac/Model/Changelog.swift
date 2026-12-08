@@ -15,6 +15,9 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.6.1", date: "2026-12-08", changes: [
+            "Similar Photos and Duplicates: the suggested keeper is now always placed first (#1) so you can compare candidates starting from the system's recommendation.",
+        ]),
         ReleaseNote(version: "1.6.0", date: "2026-12-08", changes: [
             "Similar Photos and Duplicates: marked photos are no longer dimmed or covered by a centered icon—instead, they stay at full clarity with a red border and a bottom-center trash badge so you can compare candidates side by side.",
         ]),

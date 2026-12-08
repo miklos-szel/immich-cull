@@ -12,7 +12,7 @@ struct DuplicateGroupRowView: View {
                 .foregroundStyle(.secondary)
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(group.assets) { asset in
+                    ForEach(group.orderedAssets) { asset in
                         CleanupGridCellView(
                             asset: asset,
                             isSelected: selectedIDs.contains(asset.id),
@@ -27,7 +27,7 @@ struct DuplicateGroupRowView: View {
             }
             .scrollIndicators(.hidden)
             .dragSelection(
-                ids: group.assets.map(\.id),
+                ids: group.orderedAssets.map(\.id),
                 isSelected: { selectedIDs.contains($0) },
                 onPaint: setSelected
             )

@@ -101,4 +101,12 @@ final class SimilarPhotoGrouperTests: XCTestCase {
                                  suggestedKeepIDs: ["not-in-group"])
         XCTAssertEqual(group.suggestedKeepIDs, ["a"])
     }
+
+    /// The suggested keeper always comes first so the user compares from #1.
+    func testSuggestedKeeperIsPlacedFirst() {
+        let group = SimilarGroup(id: "g",
+                                 assets: [photo("a", at: 0), photo("b", at: 1), photo("c", at: 2)],
+                                 suggestedKeepIDs: ["b"])
+        XCTAssertEqual(group.assets.map(\.id), ["b", "a", "c"])
+    }
 }

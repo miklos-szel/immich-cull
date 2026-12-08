@@ -5,7 +5,8 @@ import Foundation
 /// or from Immich's own duplicate detection.
 struct SimilarGroup: Identifiable, Hashable, Sendable {
     let id: String
-    /// In capture order for bursts; server order for duplicates.
+    /// Suggested keeper(s) first, followed by the remaining photos in their
+    /// original capture/server order.
     let assets: [ImmichAsset]
     /// Pre-marked as keepers. Never empty: with no usable suggestion the first
     /// photo is kept, so a group is never preselected for trashing in full.
@@ -13,9 +14,11 @@ struct SimilarGroup: Identifiable, Hashable, Sendable {
 
     init(id: String, assets: [ImmichAsset], suggestedKeepIDs: Set<String>) {
         self.id = id
-        self.assets = assets
         let valid = suggestedKeepIDs.intersection(assets.map(\.id))
-        self.suggestedKeepIDs = valid.isEmpty ? Set(assets.prefix(1).map(\.id)) : valid
+        let resolvedKeepIDs = valid.isEmpty ? Set(assets.prefix(1).map(\.id)) : valid
+        self.suggestedKeepIDs = resolvedKeepIDs
+        self.assets = assets.filter { resolvedKeepIDs.contains($0.id) }
+                    + assets.filter { !resolvedKeepIDs.contains($0.id) }
     }
 
     init(duplicate: DuplicateGroup) {
