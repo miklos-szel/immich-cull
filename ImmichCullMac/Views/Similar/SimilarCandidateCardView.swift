@@ -27,14 +27,14 @@ struct SimilarCandidateCardView: View {
                                fallbackURL: client.originalURL(assetID: asset.id))
                 .frame(maxWidth: .infinity)
                 .frame(height: imageHeight)
-                .opacity(isKept ? 1 : 0.45)
-                .overlay {
+                .overlay(alignment: .bottom) {
                     if !isKept {
                         Image(systemName: "trash.circle.fill")
-                            .font(.system(size: 44))
+                            .font(.system(size: 28))
                             .symbolRenderingMode(.palette)
                             .foregroundStyle(.white, .red)
                             .shadow(radius: 4)
+                            .padding(.bottom, 8)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -87,8 +87,14 @@ struct SimilarCandidateCardView: View {
         .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isFocused ? Color.accentColor : (isKept ? Color.green : Color.red).opacity(0.5),
-                              lineWidth: isFocused ? 3 : 1.5)
+                .strokeBorder(borderColor, lineWidth: (!isKept || isFocused) ? 3 : 1.5)
+        }
+        .overlay {
+            if isFocused && !isKept {
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.accentColor.opacity(0.75), lineWidth: 2)
+                    .padding(-3)
+            }
         }
         .contentShape(.rect)
         .contextMenu {
@@ -101,6 +107,11 @@ struct SimilarCandidateCardView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityAddTraits(.isButton)
+    }
+
+    private var borderColor: Color {
+        if !isKept { return .red }
+        return isFocused ? .accentColor : .green.opacity(0.5)
     }
 
     private var accessibilitySummary: String {

@@ -15,6 +15,9 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.6.0", date: "2026-12-08", changes: [
+            "Similar Photos and Duplicates: marked photos are no longer dimmed or covered by a centered icon—instead, they stay at full clarity with a red border and a bottom-center trash badge so you can compare candidates side by side.",
+        ]),
         ReleaseNote(version: "1.5.0", date: "2026-12-07", changes: [
             "Bad Photos now uses the same inline full-window culling deck as normal photos: Start Culling / Cull from Selection / Return or Space launches the deck, with 2.5× zoom and pan (Z), 2-up compare (C), toggleable filmstrip (F), quality & EXIF info popover (I), shortcut cheat sheet (?), action HUD, summary screen, and scroll-back on Done.",
         ]),
