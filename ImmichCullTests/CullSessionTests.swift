@@ -328,6 +328,32 @@ final class CullSessionTests: XCTestCase {
         await session.close()
     }
 
+    func testUndoingASaveKeepsAMembershipThatWasAlreadyThere() async throws {
+        let ids = server.addAssets(1)
+        server.addAlbum(id: "other-album", name: "Vacation", members: ids)
+        let session = makeSession()
+        await session.start()
+        session.saveCurrent(toAlbum: "other-album")
+        session.undo()
+        await session.close()
+        XCTAssertEqual(server.members(of: "other-album"), Set(ids))
+        XCTAssertFalse(server.isTagged(ids[0], with: "culled"))
+    }
+
+    func testAPhotoTheAlbumRefusesGoesBackInTheQueue() async throws {
+        let ids = server.addAssets(1)
+        server.addAlbum(id: "other-album", name: "Vacation")
+        server.albumRejects = Set(ids)
+        let session = makeSession()
+        await session.start()
+        session.saveCurrent(toAlbum: "other-album")
+        await session.close()
+        XCTAssertEqual(session.current?.id, ids[0])
+        XCTAssertEqual(session.savedToAlbumCount, 0)
+        XCTAssertNotNil(session.errorMessage)
+        XCTAssertFalse(server.isTagged(ids[0], with: "culled"))
+    }
+
     func testProgressiveStartupStreamsRemainingPagesWithoutDuplicates() async throws {
         server.addAssets(600)
         let session = makeSession()

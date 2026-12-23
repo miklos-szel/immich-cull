@@ -365,12 +365,18 @@ struct AlbumStreamView: View {
         Task {
             defer { isWorking = false }
             do {
-                try await client.addAssets(toAlbum: album.id, ids: ids)
+                let change = try await client.addAssets(toAlbum: album.id, ids: ids)
+                try change.throwIfNoneApplied()
                 if album.id == settings.destinationAlbumID {
-                    for id in ids { states[id, default: AssetCullState()].isInDestinationAlbum = true }
+                    for id in change.applied { states[id, default: AssetCullState()].isInDestinationAlbum = true }
                 }
-                selectedIDs.subtract(ids)
-                toastMessage = String(localized: "Added \(ids.count) to \(album.displayName)")
+                // Refused photos stay selected.
+                selectedIDs.subtract(change.applied)
+                toastMessage = String(localized: "Added \(change.applied.count) to \(album.displayName)")
+                if let message = change.failureMessage {
+                    actionError = message
+                    isShowingActionError = true
+                }
             } catch {
                 actionError = error.localizedDescription
                 isShowingActionError = true

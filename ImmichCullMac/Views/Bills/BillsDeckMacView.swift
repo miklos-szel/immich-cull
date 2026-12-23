@@ -17,13 +17,14 @@ struct BillsDeckMacView: View {
     @State private var showInfo = false
     @State private var showShortcuts = false
     @State private var showAlbumPicker = false
-    @State private var isMoving = false
     @State private var moveError: String?
     @State private var isComparing = false
     @State private var isZoomed = false
     @State private var panOffset: CGSize = .zero
     @State private var dragDelta: CGSize = .zero
     @State private var hudFeedback: (id: UUID, label: String, icon: String, tint: Color)?
+
+    private var isMoving: Bool { deck.isMoving }
 
     private var configuredInvoicesAlbum: ImmichAlbum? {
         guard !settings.invoicesAlbumID.isEmpty else { return nil }
@@ -423,9 +424,7 @@ struct BillsDeckMacView: View {
 
     private func moveCurrent(to album: ImmichAlbum) {
         guard deck.current != nil, !isMoving else { return }
-        isMoving = true
         Task {
-            defer { isMoving = false }
             do {
                 try await deck.moveCurrent(to: album)
                 settings.recordRecentAlbum(album.id)
@@ -451,13 +450,13 @@ struct BillsDeckMacView: View {
     }
 
     private func pickCompareLeft() {
-        guard isComparing, let peer = comparePeer, peer.isNext else { return }
+        guard isComparing, !isMoving, let peer = comparePeer, peer.isNext else { return }
         deck.pickCompareLeft()
         showHUD(String(localized: "Kept 1, Trashed 2"), icon: "checkmark.circle.fill", tint: .green)
     }
 
     private func pickCompareRight() {
-        guard isComparing, let peer = comparePeer, peer.isNext else { return }
+        guard isComparing, !isMoving, let peer = comparePeer, peer.isNext else { return }
         deck.pickCompareRight()
         showHUD(String(localized: "Kept 2, Trashed 1"), icon: "checkmark.circle.fill", tint: .green)
     }

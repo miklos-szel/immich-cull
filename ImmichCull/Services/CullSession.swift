@@ -101,6 +101,10 @@ final class CullSession {
     /// Records whose forward server call failed, so a queued undo behind them
     /// skips calling the server (and never re-applies a never-executed trash).
     private var failedRecordIDs: Set<UUID> = []
+    /// Album records the server answered with "already so": the photo was in
+    /// the album (or out of it) before the swipe, so undoing the swipe must not
+    /// change its membership.
+    private var noOpAlbumRecordIDs: Set<UUID> = []
     /// Cached session counters, recomputed at the end of every `mutate {}`.
     private(set) var counters = CullCounters()
     /// In-flight server work per asset, so an undo can never overtake the
@@ -727,13 +731,13 @@ final class CullSession {
         case .trash: break
         case .skip: state.isChecked = record.wasChecked
         case .saveToAlbum:
-            if affectsDestination { state.isInDestinationAlbum = false }
+            if affectsDestination { state.isInDestinationAlbum = noOpAlbumRecordIDs.contains(record.id) }
             state.isChecked = record.wasChecked
         case .favorite:
             state.isFavorite = false
             state.isChecked = record.wasChecked
         case .removeFromAlbum:
-            if affectsDestination { state.isInDestinationAlbum = true }
+            if affectsDestination { state.isInDestinationAlbum = !noOpAlbumRecordIDs.contains(record.id) }
         case .unfavorite: state.isFavorite = true
         }
         assetStates[assetID] = state
@@ -812,10 +816,14 @@ final class CullSession {
                 try await markChecked(asset)
             case .saveToAlbum:
                 let albumID = record.targetAlbumID ?? destinationAlbumID
-                try await client.addAssets(toAlbum: albumID, ids: [asset.id])
+                let change = try await client.addAssets(toAlbum: albumID, ids: [asset.id])
+                try change.throwIfNoneApplied()
+                if change.changed.isEmpty { noteAlbumNoOp(record) }
             case .removeFromAlbum:
                 let albumID = record.targetAlbumID ?? destinationAlbumID
-                try await client.removeAssets(fromAlbum: albumID, ids: [asset.id])
+                let change = try await client.removeAssets(fromAlbum: albumID, ids: [asset.id])
+                try change.throwIfNoneApplied()
+                if change.changed.isEmpty { noteAlbumNoOp(record) }
             case .favorite:
                 try await client.setFavorite(ids: [asset.id], isFavorite: true)
             case .unfavorite:
@@ -839,6 +847,24 @@ final class CullSession {
             }
         }
         serverRevision += 1
+    }
+
+    /// The server says the album already was the way this swipe wanted it, so
+    /// the membership lookup at load missed it (it failed, or the album changed
+    /// since). Corrects what this session believes the photo started as.
+    private func noteAlbumNoOp(_ record: CullActionRecord) {
+        noOpAlbumRecordIDs.insert(record.id)
+        guard record.targetAlbumID == nil || record.targetAlbumID == destinationAlbumID else { return }
+        let isMember = record.kind == .saveToAlbum
+        let id = record.asset.id
+        mutate {
+            initialStates[id, default: AssetCullState()].isInDestinationAlbum = isMember
+            // Undone before this answer arrived: undo assumed the swipe had
+            // changed the membership, and flipped it.
+            if !reviewedIDs.contains(id) {
+                assetStates[id, default: AssetCullState()].isInDestinationAlbum = isMember
+            }
+        }
     }
 
     /// Takes back the local half of an action the server rejected, so nothing
@@ -898,8 +924,10 @@ final class CullSession {
             case .skip:
                 try await unmarkCheckedIfNewlyChecked(record)
             case .saveToAlbum:
-                let albumID = record.targetAlbumID ?? destinationAlbumID
-                try await client.removeAssets(fromAlbum: albumID, ids: [record.asset.id])
+                if !noOpAlbumRecordIDs.contains(record.id) {
+                    let albumID = record.targetAlbumID ?? destinationAlbumID
+                    try await client.removeAssets(fromAlbum: albumID, ids: [record.asset.id]).throwIfNoneApplied()
+                }
                 try await unmarkCheckedIfNewlyChecked(record)
             case .favorite:
                 try await client.setFavorite(ids: [record.asset.id], isFavorite: false)
@@ -909,8 +937,10 @@ final class CullSession {
             // was already reviewed before the toggle, so unmarking it here
             // would put it back in the queue on the next run.
             case .removeFromAlbum:
-                let albumID = record.targetAlbumID ?? destinationAlbumID
-                try await client.addAssets(toAlbum: albumID, ids: [record.asset.id])
+                if !noOpAlbumRecordIDs.contains(record.id) {
+                    let albumID = record.targetAlbumID ?? destinationAlbumID
+                    try await client.addAssets(toAlbum: albumID, ids: [record.asset.id]).throwIfNoneApplied()
+                }
             case .unfavorite:
                 try await client.setFavorite(ids: [record.asset.id], isFavorite: true)
             }

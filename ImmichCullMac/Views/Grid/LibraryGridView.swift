@@ -805,13 +805,16 @@ struct LibraryGridView: View {
         guard !ids.isEmpty, let client = settings.client else { return }
         Task {
             do {
-                try await client.addAssets(toAlbum: album.id, ids: ids)
+                let change = try await client.addAssets(toAlbum: album.id, ids: ids)
+                try change.throwIfNoneApplied()
                 // Mirror the destination-album badge when it's the configured one.
                 if album.id == settings.destinationAlbumID {
-                    for id in ids { states[id, default: AssetCullState()].isInDestinationAlbum = true }
+                    for id in change.applied { states[id, default: AssetCullState()].isInDestinationAlbum = true }
                 }
-                toast = "Added \(ids.count) to \(album.displayName)"
-                selectedIDs = []
+                toast = "Added \(change.applied.count) to \(album.displayName)"
+                // Refused photos stay selected.
+                selectedIDs = selectedIDs.intersection(change.failed.keys)
+                actionError = change.failureMessage
                 onChanged(0)
             } catch {
                 actionError = error.localizedDescription
@@ -824,17 +827,14 @@ struct LibraryGridView: View {
         guard !ids.isEmpty, let client = settings.client else { return }
         Task {
             do {
-                try await client.addAssets(toAlbum: album.id, ids: ids)
-                if case .albums(let sourceAlbums) = selection {
-                    for source in sourceAlbums where source.id != album.id {
-                        try await client.removeAssets(fromAlbum: source.id, ids: ids)
-                    }
-                }
+                let change = try await client.moveAssets(ids: ids, toAlbum: album.id,
+                                                         fromAlbums: selection.albumIDs ?? [])
+                try change.throwIfNoneApplied()
                 settings.recordRecentAlbum(album.id)
-                let movedSet = Set(ids)
+                let movedSet = change.applied
                 if case .entireLibrary = selection {
                     if album.id == settings.destinationAlbumID {
-                        for id in ids { states[id, default: AssetCullState()].isInDestinationAlbum = true }
+                        for id in movedSet { states[id, default: AssetCullState()].isInDestinationAlbum = true }
                     }
                     selectedIDs.subtract(movedSet)
                 } else {
@@ -843,7 +843,8 @@ struct LibraryGridView: View {
                     selectedIDs.subtract(movedSet)
                     if allAssets.isEmpty, nextPage == nil { phase = .empty }
                 }
-                toast = String(localized: "Moved ^[\(ids.count) item](inflect: true) to \(album.displayName)")
+                toast = String(localized: "Moved ^[\(movedSet.count) item](inflect: true) to \(album.displayName)")
+                actionError = change.failureMessage
                 onChanged(0)
             } catch {
                 actionError = error.localizedDescription

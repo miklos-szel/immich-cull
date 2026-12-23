@@ -723,21 +723,21 @@ struct BadPhotosMacView: View {
     private func move(_ targets: [ImmichAsset], to album: ImmichAlbum) {
         guard !targets.isEmpty, !isMoving, let client = settings.client else { return }
         let ids = targets.map(\.id)
+        // The scope picker stays live while the request runs.
+        let scope = session.scope
         isMoving = true
         Task {
             defer { isMoving = false }
             do {
-                try await client.addAssets(toAlbum: album.id, ids: ids)
-                if case .albums(let sourceAlbums) = session.scope {
-                    for source in sourceAlbums where source.id != album.id {
-                        try await client.removeAssets(fromAlbum: source.id, ids: ids)
-                    }
-                }
+                let change = try await client.moveAssets(ids: ids, toAlbum: album.id,
+                                                         fromAlbums: scope.albumIDs ?? [])
+                try change.throwIfNoneApplied()
                 settings.recordRecentAlbum(album.id)
-                session.markAsReviewed(targets)
-                selectedIDs.subtract(ids)
+                session.markAsReviewed(targets.filter { change.applied.contains($0.id) })
+                selectedIDs.subtract(change.applied)
                 onTrashed(0)
-                toast = String(localized: "Moved ^[\(ids.count) item](inflect: true) to \(album.displayName)")
+                toast = String(localized: "Moved ^[\(change.applied.count) item](inflect: true) to \(album.displayName)")
+                actionError = change.failureMessage
             } catch {
                 actionError = error.localizedDescription
             }

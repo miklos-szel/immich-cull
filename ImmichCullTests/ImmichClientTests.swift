@@ -48,6 +48,22 @@ final class ImmichClientTests: XCTestCase {
         XCTAssertEqual(tag.value, "Trips/culled", "the parent comes back first and must not be picked")
     }
 
+    func testMovingLeavesARefusedPhotoInItsSourceAlbum() async throws {
+        server.addAssets(3)
+        server.addAlbum(id: "from", name: "From", members: ["a0", "a1", "a2"])
+        server.addAlbum(id: "to", name: "To", members: ["a1"])
+        server.albumRejects = ["a0"]
+
+        let result = try await MockImmich.client().moveAssets(ids: ["a0", "a1", "a2"], toAlbum: "to",
+                                                              fromAlbums: ["from", "to"])
+
+        XCTAssertEqual(server.members(of: "from"), ["a0"])
+        XCTAssertEqual(server.members(of: "to"), ["a1", "a2"])
+        XCTAssertEqual(result.applied, ["a1", "a2"])
+        XCTAssertEqual(result.changed, ["a2"])
+        XCTAssertEqual(result.failed, ["a0": "no_permission"])
+    }
+
     func testMissingAssetReadsAsNil() async throws {
         let asset = try await MockImmich.client().asset(id: "gone")
         XCTAssertNil(asset)
