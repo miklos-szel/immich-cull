@@ -445,7 +445,7 @@ struct BadPhotosMacView: View {
                     Text(session.scope.title)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: 160, alignment: .leading)
+                        .frame(maxWidth: 110, alignment: .leading)
                 }
             }
             .fixedSize()
@@ -464,28 +464,26 @@ struct BadPhotosMacView: View {
                     }
                 }
                 .pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "slider.horizontal.3")
-                    Text(session.sensitivity.label)
-                }
-            }
-            .fixedSize()
-            .help(session.sensitivity.summary)
-
-            Menu {
+                Divider()
+                // In here rather than a menu of its own: at the window's minimum
+                // width a third menu overflowed the toolbar, and macOS then
+                // re-laid it out forever, at 100% CPU.
                 Toggle("Offer Already-Reviewed", isOn: Binding(
                     get: { settings.offerReviewedBad },
                     set: { settings.offerReviewedBad = $0 }
                 ))
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: settings.offerReviewedBad ? "eye" : "eye.slash")
-                    Text(settings.offerReviewedBad ? "Incl. Reviewed" : "Unreviewed")
+                    Image(systemName: "slider.horizontal.3")
+                    Text(session.sensitivity.label)
+                    if settings.offerReviewedBad {
+                        Image(systemName: "eye")
+                            .accessibilityLabel("Including already-reviewed photos")
+                    }
                 }
             }
             .fixedSize()
-            .help("Show or hide photos you already kept (tagged “\(settings.badReviewTagName)”)")
+            .help(session.sensitivity.summary)
 
             if !session.candidates.isEmpty {
                 Button(selectedIDs.count == session.candidates.count ? "Deselect All" : "Select All") {
@@ -666,7 +664,7 @@ struct BadPhotosMacView: View {
         guard !isDeleting else { return }
         let alsoDeleteLocally = settings.alsoDeleteFromPhotos
         isDeleting = true
-        Task {
+        QuitGuard.shared.run {
             defer { isDeleting = false }
             do {
                 let trashed = try await session.commitMarked()
@@ -726,7 +724,7 @@ struct BadPhotosMacView: View {
         // The scope picker stays live while the request runs.
         let scope = session.scope
         isMoving = true
-        Task {
+        QuitGuard.shared.run {
             defer { isMoving = false }
             do {
                 let change = try await client.moveAssets(ids: ids, toAlbum: album.id,
@@ -736,7 +734,7 @@ struct BadPhotosMacView: View {
                 session.markAsReviewed(targets.filter { change.applied.contains($0.id) })
                 selectedIDs.subtract(change.applied)
                 onTrashed(0)
-                toast = String(localized: "Moved ^[\(change.applied.count) item](inflect: true) to \(album.displayName)")
+                toast = String(localized: "Moved \(String(inflected: "^[\(change.applied.count) item](inflect: true)")) to \(album.displayName)")
                 actionError = change.failureMessage
             } catch {
                 actionError = error.localizedDescription
@@ -746,7 +744,7 @@ struct BadPhotosMacView: View {
 
     private var subtitle: String {
         guard session.phase == .ready, session.totalFlaggedCount > 0 else { return "" }
-        return String(localized: "^[\(session.totalFlaggedCount) flagged](inflect: true) · \(session.scannedCount) checked")
+        return String(inflected: "^[\(session.totalFlaggedCount) flagged](inflect: true) · \(session.scannedCount) checked")
     }
 
     private var emptyTitle: String {
@@ -759,7 +757,10 @@ struct BadPhotosMacView: View {
             return String(localized: "Delete the marked photos below, or undo to revisit them.")
         }
         if session.skippedReviewedCount > 0 && !settings.offerReviewedBad {
-            return String(localized: "Skipped ^[\(session.skippedReviewedCount) already-reviewed photo](inflect: true). Turn on “Offer Already-Reviewed” in the toolbar to revisit them, or switch to Aggressive sensitivity.")
+            return String(inflected: "Skipped ^[\(session.skippedReviewedCount) already-reviewed photo](inflect: true). Turn on “Offer Already-Reviewed” in the sensitivity menu to revisit them, or switch to Aggressive sensitivity.")
+        }
+        if session.sensitivity == .aggressive {
+            return String(localized: "Nothing tripped the aggressive thresholds here. Try a different scope.")
         }
         return String(localized: "Nothing tripped the \(session.sensitivity.label.lowercased()) thresholds here. Try Aggressive sensitivity or a different scope.")
     }

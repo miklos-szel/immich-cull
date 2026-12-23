@@ -21,6 +21,11 @@ enum Changelog {
             "Bad Photos and Bills & Invoices decks: going back and deciding again no longer counts or queues a photo twice, moving to an album can't act on the wrong card, and Undo no longer brings back photos already sent to the trash.",
             "Trashing or moving photos while a grid or deck is still loading no longer makes it skip the same number of photos further down.",
             "A network hiccup no longer cuts a culling run short: loading retries, and if photos are still missing the summary says so and offers Load the Rest. Clearing every loaded photo in a grid now loads the next page instead of showing \"Nothing here\".",
+            "Bad Photos finds photos again: it was skipping up to 500 photos (in a small library, all of them) as supposed bills. It also no longer uses a full CPU core in a narrow window; Offer Already-Reviewed moved into the sensitivity menu.",
+            "Titles, messages and delete confirmations show plurals properly instead of raw formatting codes.",
+            "Quitting now waits for trashing, moves, tags and the Photos cleanup to finish, and warns if photos are still marked for deletion.",
+            "Similar Photos no longer offers photos you already trashed after changing the strictness, and Bad Photos no longer flags healthy photos as unreadable when the server has errors.",
+            "A failed album refresh no longer replaces the grid with an error, a failed check for culled photos now says so, and signing out forgets the Screenshots, Invoices and recent albums of that server.",
         ]),
         ReleaseNote(version: "1.9.0", date: "2026-12-08", changes: [
             "Grid Move to Album across every view: Entire Library, Not in Any Album, every Album, Screenshots, Bills & Invoices, and Bad Photos now support moving selected items to any album via the searchable picker or context menu (removing them from the source album/pile).",

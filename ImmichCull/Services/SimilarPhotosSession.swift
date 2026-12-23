@@ -560,6 +560,12 @@ final class SimilarPhotosSession {
         try await client.trashAssets(ids: toSend.idsIncludingLivePhotoPairs)
         let sent = Set(toSend.map(\.id))
         marked.removeAll { sent.contains($0.id) }
+        // A strictness change regroups these without asking the server, and
+        // would offer the trashed photos again.
+        cachedBursts = cachedBursts
+            .map { $0.filter { !sent.contains($0.id) } }
+            .filter { $0.count > 1 }
+        rawDuplicates = nil
         markHistory.removeAll()
         return toSend
     }

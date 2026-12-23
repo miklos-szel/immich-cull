@@ -230,8 +230,10 @@ final class ImageLoader: @unchecked Sendable {
         // Immich 404s previews it hasn't generated (and assets that are gone),
         // which callers handle by falling back to the original.
         guard http.statusCode != 404 else { throw ImmichError.notFound }
+        // Kept apart from `badResponse` (undecodable data), which Bad Photos
+        // reads as a corrupt file: a struggling server says nothing about it.
         guard (200..<300).contains(http.statusCode) else {
-            throw ImmichError.badResponse
+            throw ImmichError.http(status: http.statusCode, message: nil)
         }
 
         let maxPixelSize = url.query()?.contains("size=thumbnail") == true ? 600 : 2560

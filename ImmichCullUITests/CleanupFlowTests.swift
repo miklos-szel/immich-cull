@@ -22,11 +22,11 @@ final class CleanupFlowTests: XCTestCase {
     }
 
     /// Home rows now open a browse grid; culling launches from inside it. Opens
-    /// the Entire Roll grid and starts the deck.
+    /// the Entire Library grid and starts the deck.
     @MainActor
     private func cullEntireRoll(_ app: XCUIApplication) {
-        let entireRoll = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Entire Roll'")).firstMatch
-        XCTAssertTrue(entireRoll.waitForExistence(timeout: 15), "Home should list Entire Roll")
+        let entireRoll = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Entire Library'")).firstMatch
+        XCTAssertTrue(entireRoll.waitForExistence(timeout: 15), "Home should list Entire Library")
         forceTap(entireRoll)
         XCTAssertTrue(app.buttons.matching(identifier: "gridCell").firstMatch.waitForExistence(timeout: 15),
                       "Entire roll grid should load")

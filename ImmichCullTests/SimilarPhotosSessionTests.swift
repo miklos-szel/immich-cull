@@ -25,6 +25,25 @@ final class SimilarPhotosSessionTests: XCTestCase {
 
     private var trashRequests: Int { server.requests("DELETE", "/api/assets").count }
 
+    func testTrashedShotsStayGoneWhenStrictnessChanges() async throws {
+        for (index, id) in ["s1", "s2", "s3"].enumerated() {
+            server.add(MockImmich.Asset(id: id, fileName: "\(id).jpg",
+                                        localDateTime: "2026-06-10T12:00:0\(index).000Z"))
+        }
+        let session = SimilarPhotosSession(client: MockImmich.client())
+        await session.scanSimilarShots(in: .entireLibrary, maxGap: 10, strictness: .loose, tags: tags)
+        let group = try XCTUnwrap(session.groups.first)
+        let trashed = Set(session.mark(group).map(\.id))
+        XCTAssertFalse(trashed.isEmpty)
+        _ = try await session.commitMarked()
+
+        session.reclusterLocally(strictness: .loose, offerReviewed: true)
+
+        let offered = Set(session.groups.flatMap(\.assets).map(\.id))
+        XCTAssertTrue(offered.isDisjoint(with: trashed), "offered again: \(offered.intersection(trashed))")
+        await session.waitForTagging()
+    }
+
     func testExactCopiesAreMarkedThenTrashedInOneRequest() async throws {
         add("a1", size: 100); add("a2", size: 100); add("a3", size: 100)
         server.addAlbum(id: "trip", name: "Trip", members: ["a1", "a2", "a3"])

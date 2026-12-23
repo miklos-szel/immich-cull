@@ -195,11 +195,11 @@ struct TrashBinView: View {
     }
 
     private var emptyDialogTitle: String {
-        String(localized: "Permanently delete ^[\(assets.count) item](inflect: true) from Immich and this device?")
+        String(inflected: "Permanently delete ^[\(assets.count) item](inflect: true) from Immich and this device?")
     }
 
     private var deleteDialogTitle: String {
-        String(localized: "Permanently delete ^[\(selectedIDs.count) item](inflect: true) from Immich and this device?")
+        String(inflected: "Permanently delete ^[\(selectedIDs.count) item](inflect: true) from Immich and this device?")
     }
 
     private var allSelected: Bool {

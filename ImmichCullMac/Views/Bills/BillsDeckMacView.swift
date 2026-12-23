@@ -424,7 +424,7 @@ struct BillsDeckMacView: View {
 
     private func moveCurrent(to album: ImmichAlbum) {
         guard deck.current != nil, !isMoving else { return }
-        Task {
+        QuitGuard.shared.run {
             do {
                 try await deck.moveCurrent(to: album)
                 settings.recordRecentAlbum(album.id)

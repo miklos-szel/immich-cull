@@ -266,7 +266,7 @@ struct AlbumStreamView: View {
     }
 
     private var trashDialogTitle: String {
-        String(localized: "Move ^[\(trashTargetIDs.count) item](inflect: true) to the Immich trash?")
+        String(inflected: "Move ^[\(trashTargetIDs.count) item](inflect: true) to the Immich trash?")
     }
 
     private func recomputeVisibleAssets() {
@@ -353,7 +353,11 @@ struct AlbumStreamView: View {
 
     /// The same badges, by the same rules, as the deck — album membership included.
     private func seedStates(client: ImmichClient) async {
-        states = await AssetStateSeeder.seed(allAssets, client: client, settings: settings, selection: selection)
+        let seeded = await AssetStateSeeder.seed(allAssets, client: client, settings: settings, selection: selection)
+        states = seeded.states
+        if !seeded.culledKnown, !Task.isCancelled {
+            toastMessage = String(localized: "Couldn't check which photos are culled.")
+        }
         if hideCulled { recomputeVisibleAssets() }
     }
 
@@ -395,8 +399,8 @@ struct AlbumStreamView: View {
                 try await client.setFavorite(ids: ids, isFavorite: favorite)
                 for id in ids { states[id, default: AssetCullState()].isFavorite = favorite }
                 toastMessage = favorite
-                    ? String(localized: "Favorited ^[\(ids.count) item](inflect: true)")
-                    : String(localized: "Unfavorited ^[\(ids.count) item](inflect: true)")
+                    ? String(inflected: "Favorited ^[\(ids.count) item](inflect: true)")
+                    : String(inflected: "Unfavorited ^[\(ids.count) item](inflect: true)")
             } catch {
                 actionError = error.localizedDescription
                 isShowingActionError = true

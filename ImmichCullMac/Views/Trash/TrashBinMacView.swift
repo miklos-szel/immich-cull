@@ -55,7 +55,7 @@ struct TrashBinMacView: View {
             Text(actionError ?? "")
         }
         .confirmationDialog(deletePrompt, isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete Permanently", role: .destructive) { Task { await permanentlyDelete() } }
+            Button("Delete Permanently", role: .destructive) { QuitGuard.shared.run { await permanentlyDelete() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This can't be undone. Matching photos are also removed from this Mac's Photos library.")
@@ -78,7 +78,7 @@ struct TrashBinMacView: View {
                     selectedIDs = selectedIDs.count == assets.count ? [] : Set(assets.map(\.id))
                 }
                 Button {
-                    Task { await restore() }
+                    QuitGuard.shared.run { await restore() }
                 } label: {
                     Label("Restore", systemImage: "arrow.uturn.backward")
                 }
@@ -141,7 +141,7 @@ struct TrashBinMacView: View {
     }
 
     private var deletePrompt: String {
-        String(localized: "Permanently delete ^[\(selectedIDs.count) item](inflect: true)?")
+        String(inflected: "Permanently delete ^[\(selectedIDs.count) item](inflect: true)?")
     }
 
     private func handleClick(_ id: String) {
@@ -185,6 +185,8 @@ struct TrashBinMacView: View {
             assets = try await client.trashedAssets(limit: Self.loadLimit)
             phase = assets.isEmpty ? .empty : .loaded
         } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
             return
         } catch {
             phase = .failed(error.localizedDescription)

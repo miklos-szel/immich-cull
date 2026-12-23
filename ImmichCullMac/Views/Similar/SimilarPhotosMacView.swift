@@ -188,7 +188,7 @@ struct SimilarPhotosMacView: View {
             return String(localized: "Every group has been kept. Use Undo Mark below to revisit a decision.")
         }
         if session.hiddenReviewedGroupCount > 0 && !settings.offerReviewedSimilar {
-            return String(localized: "All ^[\(session.hiddenReviewedGroupCount) group](inflect: true) here have already been reviewed. Turn on “Offer Already-Reviewed” in the toolbar to revisit them.")
+            return String(inflected: "All ^[\(session.hiddenReviewedGroupCount) group](inflect: true) here have already been reviewed. Turn on “Offer Already-Reviewed” in the toolbar to revisit them.")
         }
         switch mode {
         case .similarShots:
@@ -418,7 +418,7 @@ struct SimilarPhotosMacView: View {
         guard !isDeleting else { return }
         let alsoDeleteLocally = settings.alsoDeleteFromPhotos
         isDeleting = true
-        Task {
+        QuitGuard.shared.run {
             defer { isDeleting = false }
             do {
                 let trashed = try await session.commitMarked()

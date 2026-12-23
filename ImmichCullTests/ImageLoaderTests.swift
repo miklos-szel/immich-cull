@@ -62,6 +62,19 @@ final class ImageLoaderTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Bad Photos reads `badResponse` as "this file is corrupt".
+    func testAServerErrorIsNotReportedAsABadImage() async {
+        StubImageProtocol.handler = { _ in (503, Data(), 0) }
+        do {
+            _ = try await makeLoader().image(at: URL(string: "https://img.test/a")!, apiKey: "k")
+            XCTFail("expected an error")
+        } catch ImmichError.http(let status, _) {
+            XCTAssertEqual(status, 503)
+        } catch {
+            XCTFail("got \(error)")
+        }
+    }
+
     func testCancellingOneWaiterDoesNotFailOtherWaiterForSameURL() async throws {
         let loader = makeLoader()
         let url = URL(string: "http://mock.local/api/assets/1/thumbnail?size=preview")!

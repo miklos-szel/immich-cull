@@ -361,6 +361,11 @@ final class SettingsStore {
         apiKey = ""
         destinationAlbumID = ""
         destinationAlbumName = ""
+        screenshotsAlbumID = ""
+        screenshotsAlbumName = ""
+        invoicesAlbumID = ""
+        invoicesAlbumName = ""
+        recentAlbumIDs = []
         // Don't leave the previous account's photos in the image cache.
         ImageLoader.shared.clearCache()
     }

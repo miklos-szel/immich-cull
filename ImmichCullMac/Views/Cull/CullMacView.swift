@@ -23,6 +23,7 @@ struct CullMacView: View {
     @State private var session: CullSession?
     @State private var isClosing = false
     @State private var showTrash = false
+    @State private var quitCloser: UUID?
     @State private var trashBaseline = 0
     @State private var preexistingRemoved = 0
 
@@ -116,6 +117,12 @@ struct CullMacView: View {
         }
         .onAppear { trashBaseline = initialTrashCount }
         .task { await startSession() }
+        // The window can close, or the app sign out, without going through Done.
+        .onDisappear {
+            if let quitCloser { QuitGuard.shared.removeCloser(quitCloser) }
+            guard !isClosing, let session else { return }
+            QuitGuard.shared.run { await session.close() }
+        }
     }
 
     private func startSession() async {
@@ -123,6 +130,7 @@ struct CullMacView: View {
         let newSession = CullSession(settings: settings, client: client, selection: selection,
                                      stats: stats, mediaFilter: mediaFilter)
         session = newSession
+        quitCloser = QuitGuard.shared.addCloser { await newSession.close() }
         await newSession.start(focusAssetID: startAssetID)
     }
 
@@ -132,7 +140,7 @@ struct CullMacView: View {
     private func close(revealing assetID: String?) {
         guard !isClosing else { return }
         isClosing = true
-        Task {
+        QuitGuard.shared.run {
             await session?.close()
             onClose(assetID, (session?.trashedCount ?? 0) - preexistingRemoved)
         }

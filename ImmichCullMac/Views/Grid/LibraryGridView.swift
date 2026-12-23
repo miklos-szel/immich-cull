@@ -202,7 +202,7 @@ struct LibraryGridView: View {
         // The selection count is already in the bottom bar.
         guard phase == .loaded else { return "" }
         let suffix = hasMorePages && allAssets.count < Self.maxAssets ? "+" : ""
-        return String(localized: "^[\(visibleAssets.count) item](inflect: true)\(suffix)")
+        return String(inflected: "^[\(visibleAssets.count) item](inflect: true)\(suffix)")
     }
 
     /// The single-type labels ("Photos Only") don't read as a noun after "No",
@@ -625,7 +625,7 @@ struct LibraryGridView: View {
     }
 
     private var trashPrompt: String {
-        String(localized: "Move ^[\(trashTargetIDs.count) item](inflect: true) to the Immich trash?")
+        String(inflected: "Move ^[\(trashTargetIDs.count) item](inflect: true) to the Immich trash?")
     }
 
     // MARK: Context menu
@@ -735,7 +735,7 @@ struct LibraryGridView: View {
         showEmptyOrLoadMore()
         let generation = scratch.loadGeneration
         let alsoDeleteLocally = settings.alsoDeleteFromPhotos
-        Task {
+        QuitGuard.shared.run {
             do {
                 try await shrinkingList(by: targets.count) {
                     try await client.trashAssets(ids: serverIDs)
@@ -767,7 +767,7 @@ struct LibraryGridView: View {
         let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
         guard !ids.isEmpty, let client = settings.client else { return }
         let tagName = settings.markTagName
-        Task {
+        QuitGuard.shared.run {
             do {
                 let tag = try await client.upsertTag(value: tagName)
                 try await client.tagAssets(tagID: tag.id, assetIDs: ids)
@@ -777,7 +777,7 @@ struct LibraryGridView: View {
                     recomputeVisibleAssets()
                     loadMoreIfSparse()
                 }
-                toast = String(localized: "Marked ^[\(ids.count) item](inflect: true) as \(tagName)")
+                toast = String(localized: "Marked \(String(inflected: "^[\(ids.count) item](inflect: true)")) as \(tagName)")
                 selectedIDs = []
             } catch {
                 actionError = error.localizedDescription
@@ -793,13 +793,13 @@ struct LibraryGridView: View {
     private func setFavorite(_ favorite: Bool, for targetIDs: Set<String>) {
         let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
         guard !ids.isEmpty, let client = settings.client else { return }
-        Task {
+        QuitGuard.shared.run {
             do {
                 try await client.setFavorite(ids: ids, isFavorite: favorite)
                 for id in ids { states[id, default: AssetCullState()].isFavorite = favorite }
                 toast = favorite
-                    ? String(localized: "Favorited ^[\(ids.count) item](inflect: true)")
-                    : String(localized: "Unfavorited ^[\(ids.count) item](inflect: true)")
+                    ? String(inflected: "Favorited ^[\(ids.count) item](inflect: true)")
+                    : String(inflected: "Unfavorited ^[\(ids.count) item](inflect: true)")
             } catch {
                 actionError = error.localizedDescription
             }
@@ -821,7 +821,7 @@ struct LibraryGridView: View {
     private func add(_ targetIDs: Set<String>, to album: ImmichAlbum) {
         let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
         guard !ids.isEmpty, let client = settings.client else { return }
-        Task {
+        QuitGuard.shared.run {
             do {
                 var change = AlbumChange()
                 // Filing a photo takes it out of the "not in any album" list.
@@ -847,7 +847,7 @@ struct LibraryGridView: View {
     private func move(_ targetIDs: Set<String>, to album: ImmichAlbum) {
         let ids = visibleAssets.filter { targetIDs.contains($0.id) }.map(\.id)
         guard !ids.isEmpty, let client = settings.client else { return }
-        Task {
+        QuitGuard.shared.run {
             do {
                 var change = AlbumChange()
                 try await shrinkingList(by: ids.count) {
@@ -868,7 +868,7 @@ struct LibraryGridView: View {
                     selectedIDs.subtract(movedSet)
                     showEmptyOrLoadMore()
                 }
-                toast = String(localized: "Moved ^[\(movedSet.count) item](inflect: true) to \(album.displayName)")
+                toast = String(localized: "Moved \(String(inflected: "^[\(movedSet.count) item](inflect: true)")) to \(album.displayName)")
                 actionError = change.failureMessage
                 onChanged(0)
             } catch {
@@ -1053,7 +1053,10 @@ struct LibraryGridView: View {
             updated.merge(pageStates) { _, new in new }
             states = updated
         }
-        cursor.finish(page: page, serverHasMore: result.hasMore(after: page))
+        // Cut short by the cap: the rest of this page is still unread.
+        if allAssets.count < Self.maxAssets {
+            cursor.finish(page: page, serverHasMore: result.hasMore(after: page))
+        }
         recomputeVisibleAssets()
     }
 
@@ -1066,17 +1069,18 @@ struct LibraryGridView: View {
             : settings.destinationAlbumID
         let albumIDs = selection.albumIDs
         let notInAlbum = selection.isNotInAlbum ? true : nil
-        let (checked, members) = await Task.detached(priority: .utility) { () -> (Set<String>, Set<String>) in
+        let (checked, members) = await Task.detached(priority: .utility) { () -> (Set<String>?, Set<String>) in
             async let checkedTask = try? AssetStateSeeder.checkedIDs(
                 client: client, tagValues: tagValues, albumIDs: albumIDs, isNotInAlbum: notInAlbum
             )
             async let membersTask = try? AssetStateSeeder.albumMemberIDs(client: client, albumID: destAlbumID)
-            return await (checkedTask ?? [], membersTask ?? [])
+            return await (checkedTask, membersTask ?? [])
         }.value
         guard !Task.isCancelled, scratch.loadGeneration == generation else { return }
-        scratch.checkedIDs = checked
+        if checked == nil { toast = String(localized: "Couldn't check which photos are culled.") }
+        scratch.checkedIDs = checked ?? []
         scratch.albumMemberIDs = members
-        states = AssetStateSeeder.states(for: allAssets, checkedIDs: checked, albumMemberIDs: members)
+        states = AssetStateSeeder.states(for: allAssets, checkedIDs: checked ?? [], albumMemberIDs: members)
         if hideCulled {
             recomputeVisibleAssets()
             loadMoreIfSparse()

@@ -159,7 +159,7 @@ struct BillsCullMacView: View {
         guard !isDeleting else { return }
         let alsoDeleteLocally = settings.alsoDeleteFromPhotos
         isDeleting = true
-        Task {
+        QuitGuard.shared.run {
             defer { isDeleting = false }
             do {
                 let trashed = try await session.commitMarked()
