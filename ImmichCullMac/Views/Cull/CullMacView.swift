@@ -39,6 +39,9 @@ struct CullMacView: View {
                 case .active:
                     CullDeckMacView(session: session, albums: albums, isPaused: showTrash || isClosing)
                         .disabled(isClosing)
+                case .finished where session.isLoadingMoreAssets:
+                    // The queue emptied before the next page arrived.
+                    ProgressView("Loading more photos…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .finished:
                     CullSummaryMacView(session: session) { close(revealing: nil) }
                         .disabled(isClosing)

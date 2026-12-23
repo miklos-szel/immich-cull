@@ -38,6 +38,12 @@ final class CullSession {
     /// True while pages beyond page 1 are still streaming into the tail of the
     /// queue after progressive startup.
     private(set) var isLoadingMoreAssets = false
+    /// Pages beyond the ones loaded couldn't be fetched, so the run is missing
+    /// photos. `resumeLoading` picks up where paging stopped.
+    private(set) var pagingFailed = false
+    private static let maxPagingAttempts = 3
+    /// Grows with each attempt; shortened by unit tests.
+    @ObservationIgnored var pagingRetryDelay: Duration = .seconds(1)
     /// Tag values (full paths) that mean "already culled" for skipping assets.
     private let checkedTagNames: [String]
     /// The single tag value written when marking an asset culled.
@@ -93,6 +99,12 @@ final class CullSession {
     private var checkedTag: ImmichTag?
     private var undoStack: [CullActionRecord] = []
     private var backgroundLoadTask: Task<Void, Never>?
+    private var cursor = PageCursor()
+    /// Keeps page reads and requests that shrink the list from overlapping,
+    /// which is what makes `cursor` exact.
+    @ObservationIgnored private let listGate = SerialGate()
+    private var pagedIDs: Set<String> = []
+    private var pagingExcludedIDs: Set<String> = []
     private var loadedAssetIDs: Set<String> = []
     /// Set by `goToPreviousImage`, cleared by the next action.
     private var undoSuppressed = false
@@ -202,6 +214,8 @@ final class CullSession {
         backgroundLoadTask?.cancel()
         backgroundLoadTask = nil
         isLoadingMoreAssets = false
+        pagingFailed = false
+        cursor = PageCursor()
         phase = .loading
         do {
             // The tag is needed for marking even when checked assets are re-offered.
@@ -233,8 +247,7 @@ final class CullSession {
             // Fetch pages until we have at least one offerable batch (or exhaust the server).
             var assets: [ImmichAsset] = []
             var seen: Set<String> = []
-            var nextPage: Int? = 1
-            while let page = nextPage, assets.count < Self.maxAssets {
+            while let page = cursor.nextPage, assets.count < Self.maxAssets {
                 let result = try await client.searchAssets(
                     page: page, size: ImmichClient.pageSize, order: order.apiValue,
                     albumIDs: selection.albumIDs, tagIDs: nil,
@@ -247,12 +260,7 @@ final class CullSession {
                         if assets.count >= Self.maxAssets { break }
                     }
                 }
-                if let next = result.assets.nextPage, let nextInt = Int(next),
-                   nextInt > page, assets.count < Self.maxAssets {
-                    nextPage = nextInt
-                } else {
-                    nextPage = nil
-                }
+                cursor.finish(page: page, serverHasMore: result.hasMore(after: page))
                 // Ready as soon as we have at least one item matching the active filter.
                 if assets.contains(where: { mediaFilter.includes($0.type) }) {
                     break
@@ -281,76 +289,103 @@ final class CullSession {
             prefetchUpcoming()
             assertConsistent()
 
-            if let resumePage = nextPage, allAssets.count < Self.maxAssets {
-                startBackgroundPaging(from: resumePage, initialSeen: seen, excluding: excluded)
-            }
+            pagedIDs = seen
+            pagingExcludedIDs = excluded
+            startBackgroundPaging()
         } catch {
             phase = .failed(error.localizedDescription)
         }
     }
 
-    private func startBackgroundPaging(from startPage: Int, initialSeen: Set<String>,
-                                       excluding excludedIDs: Set<String>) {
+    /// Fetches what `pagingFailed` left out.
+    func resumeLoading() {
+        guard pagingFailed, !isLoadingMoreAssets else { return }
+        startBackgroundPaging()
+    }
+
+    private func startBackgroundPaging() {
+        guard cursor.nextPage != nil, allAssets.count < Self.maxAssets else { return }
         isLoadingMoreAssets = true
+        pagingFailed = false
         backgroundLoadTask = Task { @MainActor [weak self] in
-            defer { self?.isLoadingMoreAssets = false }
-            var seen = initialSeen
-            var page: Int? = startPage
-            while let currentPage = page, let self, !Task.isCancelled, self.allAssets.count < Self.maxAssets {
+            var failures = 0
+            while let self, !Task.isCancelled, self.cursor.nextPage != nil,
+                  self.allAssets.count < Self.maxAssets {
                 do {
-                    let result = try await self.client.searchAssets(
-                        page: currentPage, size: ImmichClient.pageSize, order: self.order.apiValue,
-                        albumIDs: self.selection.albumIDs, tagIDs: nil,
-                        isNotInAlbum: self.selection.isNotInAlbum ? true : nil,
-                        visibility: "timeline"
-                    )
-                    guard !Task.isCancelled else { return }
-                    let budget = max(0, Self.maxAssets - self.allAssets.count)
-                    var added: [ImmichAsset] = []
-                    for item in result.assets.items where seen.insert(item.id).inserted {
-                        guard self.selection.includesAsset(item),
-                              !excludedIDs.contains(item.id),
-                              !self.loadedAssetIDs.contains(item.id) else { continue }
-                        added.append(item)
-                        if added.count >= budget { break }
-                    }
-                    if !added.isEmpty {
-                        let base = self.allAssets.count
-                        let seeded = AssetStateSeeder.states(
-                            for: added,
-                            checkedIDs: self.culledAtLoad,
-                            albumMemberIDs: self.albumMemberIDs
-                        )
-                        self.mutate {
-                            for (offset, asset) in added.enumerated() {
-                                self.loadOrder[asset.id] = base + offset
-                                self.loadedAssetIDs.insert(asset.id)
-                                self.assetStates[asset.id] = seeded[asset.id]
-                                self.initialStates[asset.id] = seeded[asset.id]
-                            }
-                            self.allAssets += added
-                            let offerable = added.filter(self.isOfferable)
-                            if !offerable.isEmpty {
-                                self.queue += offerable
-                                if self.phase == .finished {
-                                    self.phase = .active
-                                }
-                            }
-                        }
-                        self.prefetchUpcoming()
-                    }
-                    if let next = result.assets.nextPage, let nextInt = Int(next),
-                       nextInt > currentPage, self.allAssets.count < Self.maxAssets {
-                        page = nextInt
-                    } else {
-                        page = nil
-                    }
+                    try await self.listGate.run { try await self.loadNextPage() }
+                    failures = 0
                 } catch {
-                    // Stop streaming quietly on transient error; already-loaded items stay usable.
-                    return
+                    guard !Task.isCancelled else { return }
+                    failures += 1
+                    if failures >= Self.maxPagingAttempts {
+                        self.pagingFailed = true
+                        self.errorMessage = String(localized: "Couldn't load the rest of the photos: \(error.localizedDescription)")
+                        break
+                    }
+                    try? await Task.sleep(for: self.pagingRetryDelay * failures)
+                }
+            }
+            // A cancelled load has been replaced or closed; the flag isn't its own.
+            if !Task.isCancelled { self?.isLoadingMoreAssets = false }
+        }
+    }
+
+    private func loadNextPage() async throws {
+        guard let page = cursor.nextPage else { return }
+        let result = try await client.searchAssets(
+            page: page, size: ImmichClient.pageSize, order: order.apiValue,
+            albumIDs: selection.albumIDs, tagIDs: nil,
+            isNotInAlbum: selection.isNotInAlbum ? true : nil,
+            visibility: "timeline"
+        )
+        try Task.checkCancellation()
+        cursor.finish(page: page, serverHasMore: result.hasMore(after: page))
+
+        let budget = max(0, Self.maxAssets - allAssets.count)
+        var added: [ImmichAsset] = []
+        for item in result.assets.items where pagedIDs.insert(item.id).inserted {
+            guard selection.includesAsset(item),
+                  !pagingExcludedIDs.contains(item.id),
+                  !loadedAssetIDs.contains(item.id) else { continue }
+            added.append(item)
+            if added.count >= budget { break }
+        }
+        guard !added.isEmpty else { return }
+        let base = allAssets.count
+        let seeded = AssetStateSeeder.states(for: added, checkedIDs: culledAtLoad, albumMemberIDs: albumMemberIDs)
+        mutate {
+            for (offset, asset) in added.enumerated() {
+                loadOrder[asset.id] = base + offset
+                loadedAssetIDs.insert(asset.id)
+                assetStates[asset.id] = seeded[asset.id]
+                initialStates[asset.id] = seeded[asset.id]
+            }
+            allAssets += added
+            let offerable = added.filter(isOfferable)
+            if !offerable.isEmpty {
+                queue += offerable
+                if phase == .finished {
+                    phase = .active
                 }
             }
         }
+        prefetchUpcoming()
+    }
+
+    /// Sends a request that takes `count` photos out of the list this run is
+    /// still paging through, and moves the cursor back by as many. Also after a
+    /// failure: a request that timed out may still have gone through.
+    private func shrinkingList(by count: Int, _ work: @MainActor () async throws -> Void) async throws {
+        guard cursor.nextPage != nil else { return try await work() }
+        try await listGate.run {
+            defer { cursor.itemsRemoved(count) }
+            try await work()
+        }
+    }
+
+    /// Whether changing `albumID`'s members takes a photo out of this run's list.
+    private func isListed(byAlbum albumID: String) -> Bool {
+        selection.isNotInAlbum || selection.albumIDs?.contains(albumID) == true
     }
 
     /// Waits for background progressive paging to finish; used by unit tests.
@@ -596,7 +631,9 @@ final class CullSession {
         let serverIDs = assets.idsIncludingLivePhotoPairs
         enqueue(assets.map(\.id)) {
             do {
-                try await self.client.trashAssets(ids: serverIDs)
+                try await self.shrinkingList(by: assets.count) {
+                    try await self.client.trashAssets(ids: serverIDs)
+                }
             } catch {
                 for record in records {
                     self.rollBack(record, after: error)
@@ -811,17 +848,25 @@ final class CullSession {
             switch record.kind {
             case .trash:
                 // Live Photo: the paired .mov goes to the trash with the still.
-                try await client.trashAssets(ids: asset.idsIncludingLivePhotoPair)
+                try await shrinkingList(by: 1) {
+                    try await client.trashAssets(ids: asset.idsIncludingLivePhotoPair)
+                }
             case .skip:
                 try await markChecked(asset)
             case .saveToAlbum:
                 let albumID = record.targetAlbumID ?? destinationAlbumID
-                let change = try await client.addAssets(toAlbum: albumID, ids: [asset.id])
+                var change = AlbumChange()
+                try await shrinkingList(by: isListed(byAlbum: albumID) ? 1 : 0) {
+                    change = try await client.addAssets(toAlbum: albumID, ids: [asset.id])
+                }
                 try change.throwIfNoneApplied()
                 if change.changed.isEmpty { noteAlbumNoOp(record) }
             case .removeFromAlbum:
                 let albumID = record.targetAlbumID ?? destinationAlbumID
-                let change = try await client.removeAssets(fromAlbum: albumID, ids: [asset.id])
+                var change = AlbumChange()
+                try await shrinkingList(by: isListed(byAlbum: albumID) ? 1 : 0) {
+                    change = try await client.removeAssets(fromAlbum: albumID, ids: [asset.id])
+                }
                 try change.throwIfNoneApplied()
                 if change.changed.isEmpty { noteAlbumNoOp(record) }
             case .favorite:

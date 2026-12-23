@@ -43,7 +43,8 @@ struct CullDeckView: View {
             .overlay {
                 // Overlaid so asymmetric left/right controls never push the
                 // counter off-center.
-                Text("\(min(session.reviewedCount + 1, session.totalCount)) of \(session.totalCount)")
+                let suffix = session.isLoadingMoreAssets || session.pagingFailed ? "+" : ""
+                Text("\(min(session.reviewedCount + 1, session.totalCount)) of \(session.totalCount)\(suffix)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()

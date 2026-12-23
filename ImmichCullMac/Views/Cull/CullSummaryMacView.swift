@@ -11,13 +11,19 @@ struct CullSummaryMacView: View {
     var body: some View {
         let counters = session.counters
         VStack(spacing: 20) {
-            Image(systemName: "checkmark.seal.fill")
+            Image(systemName: session.pagingFailed ? "wifi.exclamationmark" : "checkmark.seal.fill")
                 .font(.system(size: 52))
-                .foregroundStyle(.green)
+                .foregroundStyle(session.pagingFailed ? .orange : .green)
                 .accessibilityHidden(true)
-            Text("All done")
+            Text(session.pagingFailed ? "Not everything loaded" : "All done")
                 .font(.title.bold())
-            if session.reviewedCount == 0 {
+            if session.pagingFailed {
+                Text("Some photos couldn't be loaded, so there may be more to review.")
+                    .foregroundStyle(.secondary)
+            }
+            if session.reviewedCount == 0, session.pagingFailed {
+                EmptyView()
+            } else if session.reviewedCount == 0 {
                 Text("Nothing left to review here. Everything has already been checked.")
                     .foregroundStyle(.secondary)
             } else {
@@ -34,6 +40,10 @@ struct CullSummaryMacView: View {
             }
 
             HStack(spacing: 12) {
+                if session.pagingFailed {
+                    Button("Load the Rest", systemImage: "arrow.clockwise", action: session.resumeLoading)
+                        .controlSize(.large)
+                }
                 if session.canUndo {
                     Button("Undo Last", systemImage: "arrow.uturn.backward", action: session.undo)
                         .keyboardShortcut(settings.shortcut(for: .undo))

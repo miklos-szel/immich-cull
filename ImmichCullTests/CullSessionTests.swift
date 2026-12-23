@@ -370,6 +370,48 @@ final class CullSessionTests: XCTestCase {
         await session.close()
     }
 
+    func testTrashingWhilePagesLoadSkipsNothing() async throws {
+        server.addAssets(700)
+        let session = makeSession()
+        await session.start()
+        for _ in 0..<40 { session.trashCurrent() }
+        await session.waitForBackgroundLoad()
+        await session.close()
+        XCTAssertEqual(session.trashedCount, 40)
+        XCTAssertEqual(session.queue.count, 660)
+    }
+
+    func testABriefSearchFailureDoesNotEndPaging() async throws {
+        server.addAssets(600)
+        let session = makeSession()
+        session.pagingRetryDelay = .milliseconds(1)
+        await session.start()
+        server.failingSearches = 2
+        await session.waitForBackgroundLoad()
+        XCTAssertFalse(session.pagingFailed)
+        XCTAssertEqual(session.queue.count, 600)
+        await session.close()
+    }
+
+    func testPagingThatKeepsFailingSaysSoAndCanResume() async throws {
+        server.addAssets(600)
+        let session = makeSession()
+        session.pagingRetryDelay = .milliseconds(1)
+        await session.start()
+        server.failingSearches = .max
+        await session.waitForBackgroundLoad()
+        XCTAssertTrue(session.pagingFailed)
+        XCTAssertNotNil(session.errorMessage)
+        XCTAssertEqual(session.queue.count, 250)
+
+        server.failingSearches = 0
+        session.resumeLoading()
+        await session.waitForBackgroundLoad()
+        XCTAssertFalse(session.pagingFailed)
+        XCTAssertEqual(session.queue.count, 600)
+        await session.close()
+    }
+
     private func makeSession(stats: StatsStore? = nil,
                              configure: (SettingsStore) -> Void = { _ in }) -> CullSession {
         let settings = SettingsStore()
