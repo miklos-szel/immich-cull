@@ -391,7 +391,7 @@ struct CullDeckMacView: View {
                 // Overlaid so asymmetric left/right controls never shift the
                 // counter off-center relative to the action buttons above.
                 HStack(spacing: 10) {
-                    let suffix = session.isLoadingMoreAssets ? "+" : ""
+                    let suffix = session.isLoadingMoreAssets || session.pagingFailed ? "+" : ""
                     Text("\(min(session.reviewedCount + 1, session.totalCount)) of \(session.totalCount)\(suffix)")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)

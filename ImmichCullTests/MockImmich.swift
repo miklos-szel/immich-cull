@@ -36,6 +36,7 @@ final class MockImmich: @unchecked Sendable {
     private var _log: [Request] = []
     private var _failTrash = false
     private var _failRestore = false
+    private var _failingSearches = 0
     private var _albumRejects: Set<String> = []
     private var _assetLookupStatus: Int?
     private var _duplicates: [(id: String, members: [String], keep: [String])] = []
@@ -102,6 +103,12 @@ final class MockImmich: @unchecked Sendable {
     var failRestore: Bool {
         get { lock.withLock { _failRestore } }
         set { lock.withLock { _failRestore = newValue } }
+    }
+
+    /// How many of the next metadata searches answer 500.
+    var failingSearches: Int {
+        get { lock.withLock { _failingSearches } }
+        set { lock.withLock { _failingSearches = newValue } }
     }
 
     /// Photos every album add/remove refuses, while the request itself succeeds.
@@ -219,6 +226,10 @@ final class MockImmich: @unchecked Sendable {
                 }
                 return (200, assetJSON(asset))
             case ("POST", ["search", "metadata"]):
+                if _failingSearches > 0 {
+                    _failingSearches -= 1
+                    return (500, ["message": "search failed"])
+                }
                 return (200, search(body))
             case ("POST", ["search", "smart"]):
                 return (200, smartSearch(body))

@@ -143,6 +143,9 @@ struct CullView: View {
                 } actions: {
                     Button("Retry", action: retry)
                 }
+            case .finished where session.isLoadingMoreAssets:
+                // The queue emptied before the next page arrived.
+                ProgressView("Loading more photos…")
             case .finished:
                 // No photo cleanup here: it runs on close (`CullSession.close`),
                 // so an early exit gets it too and "Undo Last" can't outrun it.

@@ -13,6 +13,9 @@ private final class GridScratchStore {
     var loadOrder: [String: Int] = [:]
     var checkedIDs: Set<String> = []
     var albumMemberIDs: Set<String> = []
+    /// Keeps page reads and requests that shrink the list from overlapping,
+    /// which is what makes the grid's `PageCursor` exact.
+    let listGate = SerialGate()
     var marqueeStart: CGPoint?
     var marqueeBase: Set<String> = []
     var loadGeneration: UInt64 = 0
@@ -52,7 +55,9 @@ struct LibraryGridView: View {
     @State private var visibleIDs: [String] = []
     @State private var idToIndex: [String: Int] = [:]
     @State private var states: [String: AssetCullState] = [:]
-    @State private var nextPage: Int?
+    @State private var cursor = PageCursor()
+    /// The last "load more" failed; stops the automatic retry on an empty grid.
+    @State private var loadMoreFailed = false
     @State private var isLoadingMore = false
     @State private var filter: MediaTypeFilter = .all
     @State private var hideCulled = false
@@ -170,7 +175,13 @@ struct LibraryGridView: View {
             ContentUnavailableView("Nothing here", systemImage: filter.systemImage,
                                    description: Text(emptyDescription))
         case .loaded where visibleAssets.isEmpty:
-            if nextPage != nil && allAssets.count < Self.maxAssets {
+            if hasMorePages && allAssets.count < Self.maxAssets && loadMoreFailed {
+                ContentUnavailableView {
+                    Label("Couldn't load photos", systemImage: "wifi.exclamationmark")
+                } actions: {
+                    Button("Retry") { Task { await loadNextPage() } }
+                }
+            } else if hasMorePages && allAssets.count < Self.maxAssets {
                 ProgressView("Loading more…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .task(id: allAssets.count) {
@@ -185,10 +196,12 @@ struct LibraryGridView: View {
         }
     }
 
+    private var hasMorePages: Bool { cursor.nextPage != nil }
+
     private var subtitle: String {
         // The selection count is already in the bottom bar.
         guard phase == .loaded else { return "" }
-        let suffix = nextPage != nil && allAssets.count < Self.maxAssets ? "+" : ""
+        let suffix = hasMorePages && allAssets.count < Self.maxAssets ? "+" : ""
         return String(localized: "^[\(visibleAssets.count) item](inflect: true)\(suffix)")
     }
 
@@ -230,7 +243,7 @@ struct LibraryGridView: View {
                     }
                     .background(gridBoundsReader)
                     .padding(spacing)
-                    if nextPage != nil && allAssets.count < Self.maxAssets {
+                    if hasMorePages && allAssets.count < Self.maxAssets {
                         Group {
                             if isLoadingMore {
                                 HStack(spacing: 8) {
@@ -719,11 +732,14 @@ struct LibraryGridView: View {
         allAssets.removeAll { ids.contains($0.id) }
         recomputeVisibleAssets()
         stats.recordTrashed(count: targets.count)
-        if allAssets.isEmpty { phase = .empty }
+        showEmptyOrLoadMore()
+        let generation = scratch.loadGeneration
         let alsoDeleteLocally = settings.alsoDeleteFromPhotos
         Task {
             do {
-                try await client.trashAssets(ids: serverIDs)
+                try await shrinkingList(by: targets.count) {
+                    try await client.trashAssets(ids: serverIDs)
+                }
                 onChanged(targets.count)
                 // Same rule as the deck: trashing also removes the local copy.
                 if alsoDeleteLocally {
@@ -733,14 +749,16 @@ struct LibraryGridView: View {
                     }
                 }
             } catch {
+                stats.recordTrashed(count: -targets.count)
+                actionError = error.localizedDescription
+                // Reloaded since: the fresh list already has them.
+                guard scratch.loadGeneration == generation else { return }
                 // The request failed: put back this batch only, in load order.
                 let present = Set(allAssets.map(\.id))
                 allAssets = (allAssets + targets.filter { !present.contains($0.id) })
                     .sorted { (scratch.loadOrder[$0.id] ?? .max) < (scratch.loadOrder[$1.id] ?? .max) }
                 recomputeVisibleAssets()
-                stats.recordTrashed(count: -targets.count)
                 if phase == .empty, !allAssets.isEmpty { phase = .loaded }
-                actionError = error.localizedDescription
             }
         }
     }
@@ -805,7 +823,11 @@ struct LibraryGridView: View {
         guard !ids.isEmpty, let client = settings.client else { return }
         Task {
             do {
-                let change = try await client.addAssets(toAlbum: album.id, ids: ids)
+                var change = AlbumChange()
+                // Filing a photo takes it out of the "not in any album" list.
+                try await shrinkingList(by: selection.isNotInAlbum ? ids.count : 0) {
+                    change = try await client.addAssets(toAlbum: album.id, ids: ids)
+                }
                 try change.throwIfNoneApplied()
                 // Mirror the destination-album badge when it's the configured one.
                 if album.id == settings.destinationAlbumID {
@@ -827,8 +849,11 @@ struct LibraryGridView: View {
         guard !ids.isEmpty, let client = settings.client else { return }
         Task {
             do {
-                let change = try await client.moveAssets(ids: ids, toAlbum: album.id,
+                var change = AlbumChange()
+                try await shrinkingList(by: ids.count) {
+                    change = try await client.moveAssets(ids: ids, toAlbum: album.id,
                                                          fromAlbums: selection.albumIDs ?? [])
+                }
                 try change.throwIfNoneApplied()
                 settings.recordRecentAlbum(album.id)
                 let movedSet = change.applied
@@ -841,7 +866,7 @@ struct LibraryGridView: View {
                     allAssets.removeAll { movedSet.contains($0.id) }
                     recomputeVisibleAssets()
                     selectedIDs.subtract(movedSet)
-                    if allAssets.isEmpty, nextPage == nil { phase = .empty }
+                    showEmptyOrLoadMore()
                 }
                 toast = String(localized: "Moved ^[\(movedSet.count) item](inflect: true) to \(album.displayName)")
                 actionError = change.failureMessage
@@ -849,6 +874,25 @@ struct LibraryGridView: View {
             } catch {
                 actionError = error.localizedDescription
             }
+        }
+    }
+
+    /// After photos left the grid: only "nothing here" once every page is in.
+    private func showEmptyOrLoadMore() {
+        if allAssets.isEmpty, !hasMorePages {
+            phase = .empty
+        } else {
+            loadMoreIfSparse()
+        }
+    }
+
+    /// Sends a request that takes `count` photos out of the list being paged,
+    /// and moves the cursor back by as many. Also after a failure: a request
+    /// that timed out may still have gone through.
+    private func shrinkingList(by count: Int, _ work: @MainActor () async throws -> Void) async throws {
+        try await scratch.listGate.run {
+            defer { cursor.itemsRemoved(count) }
+            try await work()
         }
     }
 
@@ -871,7 +915,8 @@ struct LibraryGridView: View {
         scratch.seenIDs = []
         scratch.checkedIDs = []
         scratch.albumMemberIDs = []
-        nextPage = nil
+        cursor = PageCursor()
+        loadMoreFailed = false
         isLoadingMore = false
         selectedIDs = []
         anchorID = nil
@@ -881,12 +926,12 @@ struct LibraryGridView: View {
             didSetInitialFilter = true
         }
         do {
-            try await fetchPage(1, client: client, generation: generation)
+            try await fetchPage(client: client, generation: generation)
             var pagesFetched = 1
-            while allAssets.isEmpty, let page = nextPage, pagesFetched < 20,
+            while allAssets.isEmpty, hasMorePages, pagesFetched < 20,
                   scratch.loadGeneration == generation {
                 try Task.checkCancellation()
-                try await fetchPage(page, client: client, generation: generation)
+                try await fetchPage(client: client, generation: generation)
                 pagesFetched += 1
             }
             guard scratch.loadGeneration == generation else { return }
@@ -895,10 +940,10 @@ struct LibraryGridView: View {
             // If returning from the deck to an asset beyond page 1, continue
             // paging smoothly until it's loaded so we can scroll back to it.
             if let revealID, !didReveal {
-                while idToIndex[revealID] == nil, let page = nextPage,
+                while idToIndex[revealID] == nil, hasMorePages,
                       allAssets.count < Self.maxAssets, scratch.loadGeneration == generation {
                     try Task.checkCancellation()
-                    try await fetchPage(page, client: client, generation: generation)
+                    try await fetchPage(client: client, generation: generation)
                 }
                 if idToIndex[revealID] != nil {
                     scrollTarget = revealID
@@ -925,7 +970,7 @@ struct LibraryGridView: View {
     /// fires lazily as the user scrolls past each 250-item page boundary.
     private func loadMoreIfNearEnd(assetID: String) {
         guard !isLoadingMore,
-              nextPage != nil,
+              hasMorePages,
               allAssets.count < Self.maxAssets,
               let idx = idToIndex[assetID],
               idx >= visibleAssets.count - Self.prefetchThreshold else { return }
@@ -937,37 +982,47 @@ struct LibraryGridView: View {
     private func loadMoreIfSparse() {
         guard phase == .loaded,
               !isLoadingMore,
-              nextPage != nil,
+              hasMorePages,
               allAssets.count < Self.maxAssets,
               visibleAssets.count < Self.prefetchThreshold else { return }
         Task { await loadNextPage() }
     }
 
     private func loadNextPage() async {
-        guard !isLoadingMore, nextPage != nil, allAssets.count < Self.maxAssets,
+        guard !isLoadingMore, hasMorePages, allAssets.count < Self.maxAssets,
               let client = settings.client else { return }
         let generation = scratch.loadGeneration
         isLoadingMore = true
+        loadMoreFailed = false
         defer { isLoadingMore = false }
         let beforeVisible = visibleAssets.count
         do {
             // Keep paging if a filter / `hideCulled` hid every item on the
             // fetched page, so scrolling or clicking "Load More" always makes
             // visible progress until exhausted or capped.
-            while let page = nextPage,
+            while hasMorePages,
                   allAssets.count < Self.maxAssets,
                   scratch.loadGeneration == generation {
                 try Task.checkCancellation()
-                try await fetchPage(page, client: client, generation: generation)
+                try await fetchPage(client: client, generation: generation)
                 if visibleAssets.count > beforeVisible { break }
                 await Task.yield()
             }
         } catch {
-            // Leave nextPage intact so scrolling or "Load More" can retry.
+            // The cursor hasn't moved, so scrolling or "Load More" can retry.
+            if !Task.isCancelled { loadMoreFailed = true }
         }
     }
 
-    private func fetchPage(_ page: Int, client: ImmichClient, generation: UInt64) async throws {
+    private func fetchPage(client: ImmichClient, generation: UInt64) async throws {
+        try await scratch.listGate.run {
+            // Read inside the gate: a removal ahead of us may have moved it.
+            guard scratch.loadGeneration == generation, let page = cursor.nextPage else { return }
+            try await readPage(page, client: client, generation: generation)
+        }
+    }
+
+    private func readPage(_ page: Int, client: ImmichClient, generation: UInt64) async throws {
         let result = try await client.searchAssets(
             page: page, size: ImmichClient.pageSize, order: settings.order.apiValue,
             albumIDs: selection.albumIDs, tagIDs: nil,
@@ -998,12 +1053,7 @@ struct LibraryGridView: View {
             updated.merge(pageStates) { _, new in new }
             states = updated
         }
-        if let next = result.assets.nextPage, let nextInt = Int(next), nextInt > page,
-           allAssets.count < Self.maxAssets {
-            nextPage = nextInt
-        } else {
-            nextPage = nil
-        }
+        cursor.finish(page: page, serverHasMore: result.hasMore(after: page))
         recomputeVisibleAssets()
     }
 
