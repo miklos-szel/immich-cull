@@ -633,11 +633,12 @@ struct BillsMacView: View {
         Task {
             defer { isMoving = false }
             do {
-                try await session.moveToAlbum(targets, album: album)
+                let change = try await session.moveToAlbum(targets, album: album)
                 settings.recordRecentAlbum(album.id)
-                selectedIDs.subtract(targets.map(\.id))
+                selectedIDs.subtract(change.applied)
                 onTrashed(0)
-                toast = String(localized: "Moved ^[\(targets.count) item](inflect: true) to \(album.displayName)")
+                toast = String(localized: "Moved ^[\(change.applied.count) item](inflect: true) to \(album.displayName)")
+                actionError = change.failureMessage
             } catch {
                 actionError = error.localizedDescription
             }

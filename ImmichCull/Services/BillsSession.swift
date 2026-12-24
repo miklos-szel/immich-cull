@@ -47,7 +47,8 @@ final class BillsSession {
     private enum BatchKind {
         case deleted([ImmichAsset])
         case reviewed(assetIDs: [String], newlyTagged: [String])
-        case movedToAlbum(assetIDs: [String], albumID: String, newlyTagged: [String])
+        /// `added` excludes photos the album already held: undo must leave those in it.
+        case movedToAlbum(assetIDs: [String], added: [String], albumID: String, newlyTagged: [String])
     }
 
     private struct ActionBatch {
@@ -153,28 +154,38 @@ final class BillsSession {
 
     /// Marks `assets` as reviewed/kept: tags them with `bills-reviewed` so
     /// future scans skip them unless *Offer Already-Reviewed* is turned on.
-    func markAsReviewed(_ assets: [ImmichAsset]) {
-        guard !isCommitting, !assets.isEmpty else { return }
+    /// False when nothing was recorded.
+    @discardableResult
+    func markAsReviewed(_ assets: [ImmichAsset]) -> Bool {
+        guard !isCommitting, !assets.isEmpty else { return false }
         let ids = assets.map(\.id)
         let newlyTagged = ids.filter { !reviewedIDs.contains($0) }
         reviewedIDs.formUnion(newlyTagged)
         enqueueTagging(newlyTagged, add: true)
         history.append(ActionBatch(kind: .reviewed(assetIDs: ids, newlyTagged: newlyTagged)))
         rebuildCandidates()
+        return true
     }
 
     /// Files `assets` into `album` and removes them from the Bills & Invoices view,
     /// tagging them as reviewed so they stay filed on future scans.
-    func moveToAlbum(_ assets: [ImmichAsset], album: ImmichAlbum) async throws {
-        guard !isCommitting, !assets.isEmpty else { return }
-        let ids = assets.map(\.id)
-        try await client.addAssets(toAlbum: album.id, ids: ids)
+    ///
+    /// Photos the album refused stay in the list; the result names them. Throws
+    /// when none could be filed.
+    @discardableResult
+    func moveToAlbum(_ assets: [ImmichAsset], album: ImmichAlbum) async throws -> AlbumChange {
+        guard !isCommitting, !assets.isEmpty else { return AlbumChange() }
+        let change = try await client.addAssets(toAlbum: album.id, ids: assets.map(\.id))
+        try change.throwIfNoneApplied()
+        let ids = assets.map(\.id).filter(change.applied.contains)
         filedIDs.formUnion(ids)
         let newlyTagged = ids.filter { !reviewedIDs.contains($0) }
         reviewedIDs.formUnion(newlyTagged)
         enqueueTagging(newlyTagged, add: true)
-        history.append(ActionBatch(kind: .movedToAlbum(assetIDs: ids, albumID: album.id, newlyTagged: newlyTagged)))
+        history.append(ActionBatch(kind: .movedToAlbum(
+            assetIDs: ids, added: ids.filter(change.changed.contains), albumID: album.id, newlyTagged: newlyTagged)))
         rebuildCandidates()
+        return change
     }
 
     /// Reverses the most recent `markForDeletion`, `markAsReviewed`, or `moveToAlbum` batch.
@@ -191,15 +202,20 @@ final class BillsSession {
             reviewedIDs.subtract(newlyTagged)
             enqueueTagging(newlyTagged, add: false)
             focusID = assetIDs.first
-        case .movedToAlbum(let assetIDs, let albumID, let newlyTagged):
+        case .movedToAlbum(let assetIDs, let added, let albumID, let newlyTagged):
             filedIDs.subtract(assetIDs)
             reviewedIDs.subtract(newlyTagged)
             enqueueTagging(newlyTagged, add: false)
-            enqueueRemoveFromAlbum(assetIDs, albumID: albumID)
+            enqueueRemoveFromAlbum(added, albumID: albumID)
             focusID = assetIDs.first
         }
         rebuildCandidates()
         return focusID
+    }
+
+    /// Drops the latest batch from the undo history, leaving it in effect.
+    func forgetLastAction() {
+        _ = history.popLast()
     }
 
     /// Removes one photo from the pending deletion popover and puts it back in the grid.
@@ -273,7 +289,12 @@ final class BillsSession {
         albumOps = Task {
             await previous?.value
             do {
-                try await client.removeAssets(fromAlbum: albumID, ids: ids)
+                let change = try await client.removeAssets(fromAlbum: albumID, ids: ids)
+                if let message = change.failureMessage {
+                    filedIDs.formUnion(change.failed.keys)
+                    rebuildCandidates()
+                    errorMessage = message
+                }
             } catch {
                 filedIDs.formUnion(ids)
                 rebuildCandidates()

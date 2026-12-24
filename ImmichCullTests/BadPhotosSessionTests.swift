@@ -144,6 +144,32 @@ final class BadPhotosSessionTests: XCTestCase {
         XCTAssertFalse(deck.canUndo)
     }
 
+    func testDeckBackThenActAgainCountsAndQueuesOnce() async throws {
+        for id in ["a", "b", "c"] { server.add(.init(id: id, fileName: "\(id).jpg")) }
+        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
+        let deck = BadPhotosDeckSession(session: session)
+        let ids = deck.queue.map(\.id)
+
+        deck.keepCurrent()
+        deck.trashCurrent()
+        deck.goToPrevious()
+        XCTAssertEqual(session.marked.map(\.id), [ids[1]], "stepping back leaves the mark alone")
+        deck.trashCurrent()
+        XCTAssertEqual(deck.keptCount, 0)
+        deck.undo()
+        deck.undo()
+        XCTAssertEqual(deck.queue.map(\.id), [ids[0], ids[2]])
+        XCTAssertEqual(session.marked.map(\.id), [ids[1]])
+        XCTAssertEqual(deck.totalCount, 3)
+
+        _ = try await session.commitMarked()
+        deck.undo()
+        XCTAssertEqual(deck.queue.map(\.id), [ids[0], ids[2]])
+        // Or its tag writes land on the next test's server.
+        await session.waitForTagging()
+    }
+
     func testDeckSessionJumpAndComparePicks() async {
         server.add(.init(id: "p1", fileName: "p1.jpg"))
         server.add(.init(id: "p2", fileName: "p2.jpg"))
@@ -164,6 +190,8 @@ final class BadPhotosSessionTests: XCTestCase {
         XCTAssertEqual(deck.trashedCount, 1)
         XCTAssertEqual(session.marked.map(\.id), [right.id])
         XCTAssertEqual(deck.recentReviewed.last?.id, left.id)
+        // Or its tag writes land on the next test's server.
+        await session.waitForTagging()
     }
 
     func testScanExcludesScreenshotsAndBills() async {

@@ -222,14 +222,17 @@ final class BadPhotosSession {
 
     /// Marks `assets` as intentionally kept: tags them with `bad-reviewed` so
     /// future scans skip them unless *Offer Already-Reviewed* is turned on.
-    func markAsReviewed(_ assets: [ImmichAsset]) {
-        guard !isCommitting, !assets.isEmpty else { return }
+    /// False when nothing was recorded.
+    @discardableResult
+    func markAsReviewed(_ assets: [ImmichAsset]) -> Bool {
+        guard !isCommitting, !assets.isEmpty else { return false }
         let ids = assets.map(\.id)
         let newlyTagged = ids.filter { !reviewedIDs.contains($0) }
         reviewedIDs.formUnion(newlyTagged)
         enqueueTagging(newlyTagged, add: true)
         history.append(ActionBatch(kind: .reviewed(assetIDs: ids, newlyTagged: newlyTagged)))
         rebuildCandidates()
+        return true
     }
 
     /// Reverses the most recent `markForDeletion` or `markAsReviewed` batch.
@@ -249,6 +252,11 @@ final class BadPhotosSession {
         }
         rebuildCandidates()
         return focusID
+    }
+
+    /// Drops the latest batch from the undo history, leaving it in effect.
+    func forgetLastAction() {
+        _ = history.popLast()
     }
 
     /// Removes one photo from the pending deletion popover and puts it back in the grid.

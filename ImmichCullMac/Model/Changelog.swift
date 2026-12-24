@@ -15,6 +15,11 @@ enum Changelog {
     }
 
     static let releases: [ReleaseNote] = [
+        ReleaseNote(version: "1.9.1", date: "2026-12-23", changes: [
+            "Move to Album: a photo Immich refuses to add now stays in its source album (it used to be removed anyway) and stays selected, and the app says what went wrong.",
+            "Undoing an album add no longer removes a photo that was already in that album before you filed it.",
+            "Bad Photos and Bills & Invoices decks: going back and deciding again no longer counts or queues a photo twice, moving to an album can't act on the wrong card, and Undo no longer brings back photos already sent to the trash.",
+        ]),
         ReleaseNote(version: "1.9.0", date: "2026-12-08", changes: [
             "Grid Move to Album across every view: Entire Library, Not in Any Album, every Album, Screenshots, Bills & Invoices, and Bad Photos now support moving selected items to any album via the searchable picker or context menu (removing them from the source album/pile).",
         ]),

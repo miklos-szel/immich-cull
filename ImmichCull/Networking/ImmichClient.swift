@@ -216,12 +216,51 @@ struct ImmichClient: Sendable {
         _ = try await send("PUT", "assets", body: FavoriteRequest(ids: ids, isFavorite: isFavorite))
     }
 
-    func addAssets(toAlbum albumID: String, ids: [String]) async throws {
-        _ = try await send("PUT", "albums/\(albumID)/assets", body: BulkIDs(ids: ids))
+    /// Adds photos to an album. Photos already in it come back as `unchanged`.
+    func addAssets(toAlbum albumID: String, ids: [String]) async throws -> AlbumChange {
+        try await changeAlbum(albumID, method: "PUT", ids: ids, alreadyDone: "duplicate")
     }
 
-    func removeAssets(fromAlbum albumID: String, ids: [String]) async throws {
-        _ = try await send("DELETE", "albums/\(albumID)/assets", body: BulkIDs(ids: ids))
+    /// Removes photos from an album. Photos not in it come back as `unchanged`.
+    func removeAssets(fromAlbum albumID: String, ids: [String]) async throws -> AlbumChange {
+        try await changeAlbum(albumID, method: "DELETE", ids: ids, alreadyDone: "not_found")
+    }
+
+    /// Files photos into an album and takes them out of `sourceIDs`. Only
+    /// photos the target album holds leave their sources, so one it refused
+    /// can't end up in no album at all.
+    func moveAssets(ids: [String], toAlbum albumID: String, fromAlbums sourceIDs: [String]) async throws -> AlbumChange {
+        var result = try await addAssets(toAlbum: albumID, ids: ids)
+        for source in sourceIDs where source != albumID {
+            let toRemove = ids.filter(result.applied.contains)
+            guard !toRemove.isEmpty else { break }
+            let removal = try await removeAssets(fromAlbum: source, ids: toRemove)
+            result.changed.subtract(removal.failed.keys)
+            result.unchanged.subtract(removal.failed.keys)
+            result.failed.merge(removal.failed) { first, _ in first }
+        }
+        return result
+    }
+
+    private func changeAlbum(_ albumID: String, method: String, ids: [String],
+                             alreadyDone: String) async throws -> AlbumChange {
+        let results: [BulkIDResult] = try await decode(
+            send(method, "albums/\(albumID)/assets", body: BulkIDs(ids: ids)))
+        var change = AlbumChange()
+        for result in results {
+            if result.success {
+                change.changed.insert(result.id)
+            } else if result.error == alreadyDone {
+                change.unchanged.insert(result.id)
+            } else {
+                change.failed[result.id] = result.error ?? "unknown"
+            }
+        }
+        // A photo the server didn't answer for must not count as done.
+        for id in ids where !change.applied.contains(id) && change.failed[id] == nil {
+            change.failed[id] = "unknown"
+        }
+        return change
     }
 
     /// Creates the tag if needed and returns it. `value` is the tag's full path
@@ -346,6 +385,12 @@ struct ImmichClient: Sendable {
         }
     }
     private struct BulkIDs: Encodable { let ids: [String] }
+    /// One photo's outcome in a bulk request that itself answered 200.
+    private struct BulkIDResult: Decodable {
+        let id: String
+        let success: Bool
+        let error: String?
+    }
     private struct TrashRequest: Encodable {
         let ids: [String]
         let force: Bool

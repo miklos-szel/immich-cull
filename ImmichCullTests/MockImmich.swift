@@ -36,6 +36,7 @@ final class MockImmich: @unchecked Sendable {
     private var _log: [Request] = []
     private var _failTrash = false
     private var _failRestore = false
+    private var _albumRejects: Set<String> = []
     private var _assetLookupStatus: Int?
     private var _duplicates: [(id: String, members: [String], keep: [String])] = []
     private var _smartSearchIDs: [String] = []
@@ -103,6 +104,12 @@ final class MockImmich: @unchecked Sendable {
         set { lock.withLock { _failRestore = newValue } }
     }
 
+    /// Photos every album add/remove refuses, while the request itself succeeds.
+    var albumRejects: Set<String> {
+        get { lock.withLock { _albumRejects } }
+        set { lock.withLock { _albumRejects = newValue } }
+    }
+
     var assetLookupStatus: Int? {
         get { lock.withLock { _assetLookupStatus } }
         set { lock.withLock { _assetLookupStatus = newValue } }
@@ -167,11 +174,20 @@ final class MockImmich: @unchecked Sendable {
                      "suggestedKeepAssetIds": group.keep] as [String: Any]
                 })
             case ("PUT", let p) where p.count == 3 && p[0] == "albums":
-                _albums[p[1]]?.members.formUnion(ids)
-                return (200, [[String: Any]]())
+                // Like Immich: 200 overall, with one result per photo.
+                return (200, ids.map { id -> [String: Any] in
+                    if _albumRejects.contains(id) { return ["id": id, "success": false, "error": "no_permission"] }
+                    let inserted = _albums[p[1]]?.members.insert(id).inserted ?? false
+                    return inserted ? ["id": id, "success": true]
+                                    : ["id": id, "success": false, "error": "duplicate"]
+                })
             case ("DELETE", let p) where p.count == 3 && p[0] == "albums":
-                _albums[p[1]]?.members.subtract(ids)
-                return (200, [[String: Any]]())
+                return (200, ids.map { id -> [String: Any] in
+                    if _albumRejects.contains(id) { return ["id": id, "success": false, "error": "no_permission"] }
+                    return _albums[p[1]]?.members.remove(id) != nil
+                        ? ["id": id, "success": true]
+                        : ["id": id, "success": false, "error": "not_found"]
+                })
             case ("DELETE", ["assets"]):
                 if _failTrash { return (500, ["message": "trash failed"]) }
                 if body["force"] as? Bool == true {
