@@ -129,7 +129,7 @@ struct CullGridView: View {
     }
 
     private var trashDialogTitle: String {
-        String(localized: "Move ^[\(selectedIDs.count) item](inflect: true) to the Immich trash?")
+        String(inflected: "Move ^[\(selectedIDs.count) item](inflect: true) to the Immich trash?")
     }
 
     /// Continue the run from the single selected photo.

@@ -20,8 +20,8 @@ enum ImmichError: LocalizedError {
             String(localized: "That item is no longer on the server.")
         case .albumRefused(let count, let reason):
             reason == "no_permission"
-                ? String(localized: "Immich didn't allow the album change for ^[\(count) item](inflect: true).")
-                : String(localized: "Immich refused the album change for ^[\(count) item](inflect: true) (\(reason)).")
+                ? String(inflected: "Immich didn't allow the album change for ^[\(count) item](inflect: true).")
+                : String(localized: "Immich refused the album change for \(String(inflected: "^[\(count) item](inflect: true)")) (\(reason)).")
         case .http(let status, let message):
             if let message, !message.isEmpty {
                 String(localized: "Server error \(status): \(message)")

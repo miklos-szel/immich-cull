@@ -619,7 +619,7 @@ struct BillsMacView: View {
         guard !targets.isEmpty else { return }
         session.markAsReviewed(targets)
         selectedIDs = []
-        toast = String(localized: "Kept ^[\(targets.count) item](inflect: true)")
+        toast = String(inflected: "Kept ^[\(targets.count) item](inflect: true)")
     }
 
     private func moveSelected(to album: ImmichAlbum) {
@@ -630,14 +630,14 @@ struct BillsMacView: View {
     private func move(_ targets: [ImmichAsset], to album: ImmichAlbum) {
         guard !targets.isEmpty, !isMoving else { return }
         isMoving = true
-        Task {
+        QuitGuard.shared.run {
             defer { isMoving = false }
             do {
                 let change = try await session.moveToAlbum(targets, album: album)
                 settings.recordRecentAlbum(album.id)
                 selectedIDs.subtract(change.applied)
                 onTrashed(0)
-                toast = String(localized: "Moved ^[\(change.applied.count) item](inflect: true) to \(album.displayName)")
+                toast = String(localized: "Moved \(String(inflected: "^[\(change.applied.count) item](inflect: true)")) to \(album.displayName)")
                 actionError = change.failureMessage
             } catch {
                 actionError = error.localizedDescription
@@ -655,7 +655,7 @@ struct BillsMacView: View {
     private func deleteAll() {
         guard !isDeleting, !session.marked.isEmpty else { return }
         isDeleting = true
-        Task {
+        QuitGuard.shared.run {
             defer { isDeleting = false }
             do {
                 let trashed = try await session.commitMarked()
@@ -664,7 +664,7 @@ struct BillsMacView: View {
                 }
                 stats.recordTrashed(count: trashed.count)
                 onTrashed(trashed.count)
-                toast = String(localized: "Moved ^[\(trashed.count) item](inflect: true) to Trash")
+                toast = String(inflected: "Moved ^[\(trashed.count) item](inflect: true) to Trash")
             } catch {
                 actionError = error.localizedDescription
             }
@@ -674,7 +674,7 @@ struct BillsMacView: View {
     private var subtitle: String {
         switch session.phase {
         case .ready:
-            return String(localized: "^[\(session.candidates.count) bill](inflect: true) · \(session.sortOrder.label)")
+            return String(inflected: "^[\(session.candidates.count) bill](inflect: true) · \(session.sortOrder.label)")
         case .loading, .idle:
             return String(localized: "Searching…")
         case .failed:
@@ -683,7 +683,7 @@ struct BillsMacView: View {
     }
 
     private var deleteAllPrompt: String {
-        String(localized: "Move ^[\(session.marked.count) bill](inflect: true) to the Immich trash?")
+        String(inflected: "Move ^[\(session.marked.count) bill](inflect: true) to the Immich trash?")
     }
 
     private var deleteAllMessage: String {

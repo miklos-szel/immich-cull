@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct ImmichCullMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var settings = SettingsStore()
     @State private var stats = StatsStore()
 

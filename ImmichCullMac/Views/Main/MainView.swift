@@ -52,6 +52,7 @@ struct MainView: View {
     /// The Similar Photos / Duplicates sessions, kept here so their results
     /// and pending marks survive visiting another sidebar item.
     @State private var toolSessions = ToolSessions()
+    @State private var quitCloser: UUID?
     @State private var albumSearch = ""
     @State private var gridRefreshToken = 0
     @State private var restoredFromTrash = false
@@ -131,6 +132,15 @@ struct MainView: View {
                 .frame(minWidth: 760, idealWidth: 1000, maxWidth: .infinity,
                        minHeight: 560, idealHeight: 760, maxHeight: .infinity)
             }
+        }
+        .onAppear {
+            let sessions = toolSessions
+            QuitGuard.shared.unsentMarks = { sessions.unsentMarkCount }
+            quitCloser = QuitGuard.shared.addCloser { await sessions.waitForPendingWrites() }
+        }
+        .onDisappear {
+            QuitGuard.shared.unsentMarks = { 0 }
+            if let quitCloser { QuitGuard.shared.removeCloser(quitCloser) }
         }
         .task {
             async let albumsTask: Void = loadAlbums()
@@ -241,7 +251,9 @@ struct MainView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if let loadError {
+        // Only with nothing to show: a failed refresh must not replace the grid
+        // (and its selection) the user is working in.
+        if let loadError, albums.isEmpty {
             ContentUnavailableView {
                 Label("Couldn't load albums", systemImage: "wifi.exclamationmark")
             } description: {
@@ -338,6 +350,8 @@ struct MainView: View {
             displayAlbums = loaded.alphabetized
             loadError = nil
         } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
             return
         } catch {
             loadError = error.localizedDescription

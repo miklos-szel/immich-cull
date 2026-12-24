@@ -126,7 +126,6 @@ final class BadPhotosSession {
             ) { asset in
                 guard asset.type == .image, !(asset.isTrashed ?? false) else { return false }
                 if ScreenshotDetector.isScreenshot(asset) { return false }
-                if billIDs.contains(asset.id) { return false }
                 if markedIDs.contains(asset.id) { return false }
                 if !tags.offerReviewed, reviewedSnapshot.contains(asset.id) {
                     skippedCounter.increment()
@@ -140,7 +139,11 @@ final class BadPhotosSession {
 
             let scored = try await analyzeAll(photos)
             try Task.checkCancellation()
-            scannedItems = scored
+            // Bills look bad to every check here but aren't. Smart search alone
+            // can't pick them out: it ranks the whole library and returns the
+            // top 500 whatever they show, which hid every photo of a small
+            // library. Vision has to agree that it's a document-like image.
+            scannedItems = scored.filter { !(billIDs.contains($0.asset.id) && $0.metrics.isUtility == true) }
             scanCacheKey = cacheKey
             rebuildCandidates()
             phase = .ready

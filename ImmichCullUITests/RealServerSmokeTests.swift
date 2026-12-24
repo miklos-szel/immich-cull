@@ -28,10 +28,10 @@ final class RealServerSmokeTests: XCTestCase {
     }
 
     /// Home rows open a browse grid; culling launches from inside it. Opens the
-    /// Entire Roll grid and starts the deck.
+    /// Entire Library grid and starts the deck.
     @MainActor
     private func cullEntireRoll(_ app: XCUIApplication) {
-        let entireRoll = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Entire Roll'")).firstMatch
+        let entireRoll = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Entire Library'")).firstMatch
         XCTAssertTrue(entireRoll.waitForExistence(timeout: 20), "Should land on Home when preconfigured")
         forceTap(entireRoll)
         XCTAssertTrue(app.buttons.matching(identifier: "gridCell").firstMatch.waitForExistence(timeout: 60),
@@ -44,7 +44,7 @@ final class RealServerSmokeTests: XCTestCase {
     func testHomeListsRealAlbums() throws {
         let app = try launchConnectedApp()
 
-        let entireRoll = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Entire Roll'")).firstMatch
+        let entireRoll = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Entire Library'")).firstMatch
         XCTAssertTrue(entireRoll.waitForExistence(timeout: 20), "Home should list the cull scope")
         attachScreenshot(of: app, named: "real-home")
 

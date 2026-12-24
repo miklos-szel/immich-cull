@@ -22,6 +22,11 @@ final class BadPhotosSessionTests: XCTestCase {
         lumaStdDev: 35, aestheticsScore: 0.0, isUtility: false, faceQuality: nil,
         pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
     )
+    private nonisolated static let documentMetrics = PhotoQualityMetrics(
+        peakSharpness: 20, meanSharpness: 15, darkFraction: 0.05, brightFraction: 0.05,
+        lumaStdDev: 35, aestheticsScore: 0.0, isUtility: true, faceQuality: nil,
+        pixelWidth: 4000, pixelHeight: 3000, hasMediaError: false
+    )
     private nonisolated static let mildMetrics = PhotoQualityMetrics(
         peakSharpness: 120, meanSharpness: 90, darkFraction: 0.05, brightFraction: 0.05,
         lumaStdDev: 40, aestheticsScore: -0.05, isUtility: false, faceQuality: nil,
@@ -199,9 +204,12 @@ final class BadPhotosSessionTests: XCTestCase {
         server.add(.init(id: "shot", fileName: "Screenshot 2026-06-01.png", mimeType: "image/png"))
         server.add(.init(id: "pngNoExif", fileName: "IMG_0002.PNG", mimeType: "image/png"))
         server.add(.init(id: "bill", fileName: "IMG_0003.jpg", mimeType: "image/jpeg", cameraMake: "Apple"))
-        server.setSmartSearchResults(["bill"])
+        // Smart search ranks the whole library, so ordinary photos are in it too.
+        server.setSmartSearchResults(["bill", "blurPhoto"])
 
-        let session = BadPhotosSession(client: MockImmich.client()) { _, _ in Self.blurryMetrics }
+        let session = BadPhotosSession(client: MockImmich.client()) { asset, _ in
+            asset.id == "bill" ? Self.documentMetrics : Self.blurryMetrics
+        }
         await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags)
 
         XCTAssertEqual(session.candidates.map(\.id), ["blurPhoto"])

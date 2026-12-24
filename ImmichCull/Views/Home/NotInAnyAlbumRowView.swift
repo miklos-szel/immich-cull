@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The "cull the unsorted pile" option: every asset that belongs to no album.
-/// Sits under Entire Roll and shares its radio selection.
+/// Sits under Entire Library and shares its radio selection.
 struct NotInAnyAlbumRowView: View {
     /// Opens the full-screen grid for assets in no album.
     let open: () -> Void

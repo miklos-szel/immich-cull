@@ -9,6 +9,19 @@ final class ToolSessions {
     private var badPhotos: BadPhotosSession?
     private var bills: BillsSession?
 
+    /// Photos marked for deletion in any tool and not yet sent.
+    var unsentMarkCount: Int {
+        let ids = sessions.values.flatMap(\.marked) + (badPhotos?.marked ?? []) + (bills?.marked ?? [])
+        return Set(ids.map(\.id)).count
+    }
+
+    /// Tag and album writes still on their way to the server.
+    func waitForPendingWrites() async {
+        for session in sessions.values { await session.waitForTagging() }
+        await badPhotos?.waitForTagging()
+        await bills?.waitForTagging()
+    }
+
     func session(for mode: SimilarGroupingMode, client: ImmichClient) -> SimilarPhotosSession {
         if let session = sessions[mode] { return session }
         let session = SimilarPhotosSession(client: client)

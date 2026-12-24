@@ -42,10 +42,13 @@ enum AssetStateSeeder {
     }
 
     /// The whole lookup for a browse grid. Each half degrades to "none" on
-    /// failure: a badge missing information is better than no grid.
+    /// failure: a badge missing information is better than no grid. `culledKnown`
+    /// is false when the culled lookup failed, so the grid can say so instead of
+    /// presenting culled photos as unculled.
     @MainActor
     static func seed(_ assets: [ImmichAsset], client: ImmichClient,
-                     settings: SettingsStore, selection: AlbumSelection? = nil) async -> [String: AssetCullState] {
+                     settings: SettingsStore, selection: AlbumSelection? = nil) async
+        -> (states: [String: AssetCullState], culledKnown: Bool) {
         async let checked = try? checkedIDs(
             client: client,
             tagValues: settings.checkedTagNames + [settings.markTagName],
@@ -53,6 +56,8 @@ enum AssetStateSeeder {
             isNotInAlbum: selection?.isNotInAlbum == true ? true : nil
         )
         async let members = try? albumMemberIDs(client: client, albumID: settings.destinationAlbumID)
-        return states(for: assets, checkedIDs: await checked ?? [], albumMemberIDs: await members ?? [])
+        let checkedIDs = await checked
+        return (states(for: assets, checkedIDs: checkedIDs ?? [], albumMemberIDs: await members ?? []),
+                checkedIDs != nil)
     }
 }
