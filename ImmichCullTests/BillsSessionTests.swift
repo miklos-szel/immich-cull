@@ -95,15 +95,19 @@ final class BillsSessionTests: XCTestCase {
         let session = await scannedSession(3)
         let deck = BillsDeckSession(session: session)
         deck.keepCurrent()
-        let move = Task { try await deck.moveCurrent(to: expenses) }
-        while !deck.isMoving { await Task.yield() }
+        let move = try XCTUnwrap(deck.moveCurrent(to: expenses))
+        // At once, before the move's task has had a chance to run.
+        deck.keepCurrent()
         deck.goToPrevious()
         deck.jump(to: deck.queue[1])
         deck.pickCompareLeft()
-        try await move.value
+        let moved = try await move.value
+        XCTAssertTrue(moved)
         XCTAssertEqual(deck.queue.map(\.id), ["b2"])
         XCTAssertEqual(server.members(of: "alb-expenses"), ["b1"])
         XCTAssertEqual(deck.movedCount, 1)
+        XCTAssertEqual(deck.keptCount, 1)
+        XCTAssertFalse(deck.isMoving)
         // Or its tag writes land on the next test's server.
         await session.waitForTagging()
     }
