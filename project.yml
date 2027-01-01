@@ -53,9 +53,6 @@ targets:
       - path: ImmichCull/Models
       - path: ImmichCull/Networking
       - path: ImmichCull/Services
-        excludes:
-          - BlurAnalyzer.swift
-          - BlurScanSession.swift
     info:
       path: ImmichCullMac/Info.plist
       properties:
@@ -93,9 +90,6 @@ targets:
       - path: ImmichCull/Models
       - path: ImmichCull/Networking
       - path: ImmichCull/Services
-        excludes:
-          - BlurAnalyzer.swift
-          - BlurScanSession.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.ImmichCullTests

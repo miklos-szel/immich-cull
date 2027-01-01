@@ -40,17 +40,21 @@ struct AlbumSettingsView: View {
         .task { await loadAlbums() }
     }
 
+    private var sortedAlbums: [ImmichAlbum] {
+        albums.sorted(by: settings.albumSortOrder)
+    }
+
     private func albumPicker(title: LocalizedStringKey,
                              albumID: Binding<String>,
                              albumName: Binding<String>) -> some View {
         Picker(title, selection: albumID) {
             Text("None").tag("")
             if !albumID.wrappedValue.isEmpty,
-               !albums.contains(where: { $0.id == albumID.wrappedValue }) {
+               !sortedAlbums.contains(where: { $0.id == albumID.wrappedValue }) {
                 Text(albumName.wrappedValue.isEmpty ? albumID.wrappedValue : albumName.wrappedValue)
                     .tag(albumID.wrappedValue)
             }
-            ForEach(albums) { album in
+            ForEach(sortedAlbums) { album in
                 Text(album.displayName).tag(album.id)
             }
         }
@@ -65,6 +69,6 @@ struct AlbumSettingsView: View {
 
     private func loadAlbums() async {
         guard let client = settings.client else { return }
-        albums = ((try? await client.albums()) ?? []).alphabetized
+        albums = (try? await client.albums()) ?? []
     }
 }

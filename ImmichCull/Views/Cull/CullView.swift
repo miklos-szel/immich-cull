@@ -12,6 +12,8 @@ struct CullView: View {
     var startAssetID: String?
     /// The launching grid's filter, so the photo it started from is in the run.
     var mediaFilter: MediaTypeFilter?
+    /// Available server albums for the quick Add to Album picker sheet.
+    var albums: [ImmichAlbum] = []
     /// Called on close with how much the Immich bin grew during this screen,
     /// so Home can move its badge without re-reading the lagging statistics.
     var onClose: (_ trashDelta: Int) -> Void = { _ in }
@@ -20,6 +22,8 @@ struct CullView: View {
     @State private var isShowingTrashBin = false
     @State private var isShowingGrid = false
     @State private var isShowingInfo = false
+    @State private var isShowingAlbumPicker = false
+    @State private var albumToast: String?
     /// Items that were already in the Immich bin before this session; the
     /// badge adds this session's own trashed count on top, so it updates
     /// instantly instead of waiting on a server statistics round-trip.
@@ -84,6 +88,19 @@ struct CullView: View {
                         ErrorBannerView(message: message) {
                             withAnimation { session.errorMessage = nil }
                         }
+                    } else if let albumToast {
+                        Text(albumToast)
+                            .font(.subheadline)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.thinMaterial, in: .capsule)
+                            .shadow(radius: 4)
+                            .padding(.top, 8)
+                            .task(id: albumToast) {
+                                try? await Task.sleep(for: .seconds(2))
+                                guard !Task.isCancelled else { return }
+                                withAnimation { self.albumToast = nil }
+                            }
                     }
                 }
                 .animation(.default, value: session?.errorMessage)
@@ -117,6 +134,18 @@ struct CullView: View {
                 AssetInfoSheetView(asset: asset, client: client)
                     .presentationDetents([.medium, .large])
             }
+        }
+        .sheet(isPresented: $isShowingAlbumPicker) {
+            AlbumPickerSheetView(
+                title: String(localized: "Add to Album"),
+                albums: albums,
+                recentAlbumIDs: settings.recentAlbumIDs,
+                onSelect: { album in
+                    session?.saveCurrent(toAlbum: album.id)
+                    settings.recordRecentAlbum(album.id)
+                    albumToast = String(localized: "Added to \(album.displayName)")
+                }
+            )
         }
         .task { await startSession() }
         // Read the pre-existing bin size once. Immich's statistics endpoint
@@ -154,7 +183,8 @@ struct CullView: View {
                 CullDeckView(
                     session: session,
                     client: client,
-                    isVideoPaused: isShowingGrid || isShowingTrashBin || isShowingInfo || isClosing
+                    isVideoPaused: isShowingGrid || isShowingTrashBin || isShowingInfo || isShowingAlbumPicker || isClosing,
+                    onAddToAlbum: albums.isEmpty ? nil : { isShowingAlbumPicker = true }
                 )
                 .disabled(isClosing)
             }

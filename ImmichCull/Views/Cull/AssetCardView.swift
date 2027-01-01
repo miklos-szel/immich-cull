@@ -91,7 +91,7 @@ struct AssetCardView: View {
         // separate accessibility element instead of being folded into the
         // card's own label — which also keeps them queryable from UI tests.
         .accessibilityLabel(asset.originalFileName)
-        .accessibilityHint(asset.isLivePhoto ? String(localized: "Double-tap to play or pause Live Photo") : "")
+        .accessibilityHint(asset.isLivePhoto ? String(localized: "Tap to play or pause Live Photo") : "")
         // Top *leading*: the action marker owns the top centre of the deck.
         .overlay(alignment: .topLeading) {
             AssetStateBadgesView(state: state)

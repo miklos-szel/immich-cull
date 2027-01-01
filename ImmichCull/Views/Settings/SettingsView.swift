@@ -76,10 +76,11 @@ struct SettingsView: View {
                 Section {
                     Toggle("Show file name and date", isOn: $settings.showCardInfo)
                     Toggle("Also delete from iPhone Photos", isOn: $settings.alsoDeleteFromPhotos)
+                    Toggle("Skip confirmation when moving to trash", isOn: $settings.skipTrashConfirmation)
                 } header: {
                     Text("Culling")
                 } footer: {
-                    Text("When enabled, trashing a photo also removes the matching item from this iPhone's photo library (if present). iOS will ask you to confirm.")
+                    Text("When enabled, trashing a photo also removes the matching item from this iPhone's photo library (if present). Skipping confirmation only applies when moving items to trash; permanent deletes in the Trash Bin always confirm.")
                 }
 
                 Section {
@@ -125,6 +126,63 @@ struct SettingsView: View {
                     Text("The “Add to Album” swipe action files photos and videos into this album.")
                 }
 
+                Section {
+                    Picker("Screenshots album", selection: $settings.screenshotsAlbumID) {
+                        Text("None").tag("")
+                        if !settings.screenshotsAlbumID.isEmpty,
+                           !sortedAlbums.contains(where: { $0.id == settings.screenshotsAlbumID }) {
+                            Text(settings.screenshotsAlbumName.isEmpty ? settings.screenshotsAlbumID : settings.screenshotsAlbumName)
+                                .tag(settings.screenshotsAlbumID)
+                        }
+                        ForEach(sortedAlbums) { album in
+                            Text(album.displayName).tag(album.id)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+
+                    Picker("Invoices album", selection: $settings.invoicesAlbumID) {
+                        Text("None").tag("")
+                        if !settings.invoicesAlbumID.isEmpty,
+                           !sortedAlbums.contains(where: { $0.id == settings.invoicesAlbumID }) {
+                            Text(settings.invoicesAlbumName.isEmpty ? settings.invoicesAlbumID : settings.invoicesAlbumName)
+                                .tag(settings.invoicesAlbumID)
+                        }
+                        ForEach(sortedAlbums) { album in
+                            Text(album.displayName).tag(album.id)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                } header: {
+                    Text("Tool albums")
+                } footer: {
+                    Text("Screenshots and Bills & Invoices offer one-tap Move to these albums.")
+                }
+
+                Section {
+                    LabeledContent("Similar & Duplicates") {
+                        TextField("similar-reviewed", text: $settings.similarReviewTagName)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    LabeledContent("Bad Photos") {
+                        TextField("bad-reviewed", text: $settings.badReviewTagName)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    LabeledContent("Bills & Invoices") {
+                        TextField("bills-reviewed", text: $settings.billsReviewTagName)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                } header: {
+                    Text("Tool review tags")
+                } footer: {
+                    Text("Kept items in each tool receive these tags so they stay hidden unless “Offer Already-Reviewed” is turned on.")
+                }
+
                 StatsSectionView()
 
                 Section {
@@ -160,6 +218,20 @@ struct SettingsView: View {
                     settings.destinationAlbumName = ""
                 }
             }
+            .onChange(of: settings.screenshotsAlbumID) {
+                if let match = albums.first(where: { $0.id == settings.screenshotsAlbumID }) {
+                    settings.screenshotsAlbumName = match.displayName
+                } else if settings.screenshotsAlbumID.isEmpty {
+                    settings.screenshotsAlbumName = ""
+                }
+            }
+            .onChange(of: settings.invoicesAlbumID) {
+                if let match = albums.first(where: { $0.id == settings.invoicesAlbumID }) {
+                    settings.invoicesAlbumName = match.displayName
+                } else if settings.invoicesAlbumID.isEmpty {
+                    settings.invoicesAlbumName = ""
+                }
+            }
             .task {
                 async let albumsTask: Void = loadAlbums()
                 async let tagsTask: Void = loadTags()
@@ -187,10 +259,9 @@ struct SettingsView: View {
         return options
     }
 
-    /// Sorted at render rather than at load, because the "Review order" picker
-    /// sits in this same screen — the album list has to reorder as you change it.
+    /// Sorted at render using the user's album sort order.
     private var sortedAlbums: [ImmichAlbum] {
-        albums.sorted(by: settings.order)
+        albums.sorted(by: settings.albumSortOrder)
     }
 
     private func loadAlbums() async {

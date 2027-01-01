@@ -17,4 +17,24 @@ final class SettingsStoreTests: XCTestCase {
                         settings.invoicesAlbumID, settings.invoicesAlbumName], ["", "", "", "", ""])
         XCTAssertTrue(settings.recentAlbumIDs.isEmpty)
     }
+
+    func testAlbumSortAndSkipTrashDefaultsAndPersistence() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "albumSortOrder")
+        defaults.removeObject(forKey: "skipTrashConfirmation")
+
+        let settings = SettingsStore()
+        XCTAssertEqual(settings.albumSortOrder, .dateDesc)
+        XCTAssertFalse(settings.skipTrashConfirmation)
+
+        settings.albumSortOrder = .nameAsc
+        settings.skipTrashConfirmation = true
+
+        let reloaded = SettingsStore()
+        XCTAssertEqual(reloaded.albumSortOrder, .nameAsc)
+        XCTAssertTrue(reloaded.skipTrashConfirmation)
+
+        defaults.removeObject(forKey: "albumSortOrder")
+        defaults.removeObject(forKey: "skipTrashConfirmation")
+    }
 }

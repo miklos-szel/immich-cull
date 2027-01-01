@@ -7,6 +7,8 @@ final class SettingsStore {
     private enum Keys {
         static let serverURL = "serverURL"
         static let order = "cullOrder"
+        static let albumSortOrder = "albumSortOrder"
+        static let skipTrashConfirmation = "skipTrashConfirmation"
         static let destinationAlbumID = "destinationAlbumID"
         static let destinationAlbumName = "destinationAlbumName"
         static let reOfferChecked = "reOfferChecked"
@@ -30,13 +32,14 @@ final class SettingsStore {
         static let thumbnailSize = "thumbnailSize"
         static let similarPreviewSize = "similarPreviewSize"
         static let keyBindings = "keyBindings"
+        static let showFilmstrip = "showFilmstrip"
+        // Shared tool preferences (used on both iOS and macOS).
         static let similarReviewTagName = "similarReviewTagName"
         static let badReviewTagName = "badReviewTagName"
         static let billsReviewTagName = "billsReviewTagName"
         static let offerReviewedSimilar = "offerReviewedSimilar"
         static let offerReviewedBad = "offerReviewedBad"
         static let offerReviewedBills = "offerReviewedBills"
-        static let showFilmstrip = "showFilmstrip"
         static let recentAlbumIDs = "recentAlbumIDs"
         static let screenshotsAlbumID = "screenshotsAlbumID"
         static let screenshotsAlbumName = "screenshotsAlbumName"
@@ -60,6 +63,16 @@ final class SettingsStore {
     }
     var order: CullOrder {
         didSet { UserDefaults.standard.set(order.rawValue, forKey: Keys.order) }
+    }
+    /// Sort order for album lists on iOS and macOS. Defaults to date descending.
+    var albumSortOrder: AlbumSortOrder {
+        didSet { UserDefaults.standard.set(albumSortOrder.rawValue, forKey: Keys.albumSortOrder) }
+    }
+    /// When true, moving items to the Immich trash from grids and tools runs
+    /// immediately without a confirmation dialog. Permanent deletes in the
+    /// Trash Bin always confirm.
+    var skipTrashConfirmation: Bool {
+        didSet { UserDefaults.standard.set(skipTrashConfirmation, forKey: Keys.skipTrashConfirmation) }
     }
     var destinationAlbumID: String {
         didSet { UserDefaults.standard.set(destinationAlbumID, forKey: Keys.destinationAlbumID) }
@@ -244,6 +257,8 @@ final class SettingsStore {
         serverURLString = defaults.string(forKey: Keys.serverURL) ?? ""
         apiKey = KeychainStore.string(for: Keys.apiKey) ?? ""
         order = CullOrder(rawValue: defaults.string(forKey: Keys.order) ?? "") ?? .newestFirst
+        albumSortOrder = AlbumSortOrder(rawValue: defaults.string(forKey: Keys.albumSortOrder) ?? "") ?? .dateDesc
+        skipTrashConfirmation = defaults.bool(forKey: Keys.skipTrashConfirmation)
         destinationAlbumID = defaults.string(forKey: Keys.destinationAlbumID) ?? ""
         destinationAlbumName = defaults.string(forKey: Keys.destinationAlbumName) ?? ""
         screenshotsAlbumID = defaults.string(forKey: Keys.screenshotsAlbumID) ?? ""

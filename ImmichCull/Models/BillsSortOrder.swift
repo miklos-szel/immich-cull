@@ -26,4 +26,11 @@ enum BillsSortOrder: String, CaseIterable, Identifiable, Sendable {
         case .largestFirst: "internaldrive"
         }
     }
+
+    static func from(_ order: CullOrder) -> BillsSortOrder {
+        switch order {
+        case .newestFirst: .newestFirst
+        case .oldestFirst: .oldestFirst
+        }
+    }
 }

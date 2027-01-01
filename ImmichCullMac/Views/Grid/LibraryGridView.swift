@@ -109,7 +109,7 @@ struct LibraryGridView: View {
             .navigationTitle(selection.title)
             .navigationSubtitle(subtitle)
             .toolbar { toolbarContent }
-            .task(id: "\(selection.id)|\(refreshToken)") { await load() }
+            .task(id: "\(selection.id)|\(refreshToken)|\(settings.order.rawValue)") { await load() }
             .onChange(of: filter) { _, _ in
                 recomputeVisibleAssets()
                 loadMoreIfSparse()
@@ -586,6 +586,16 @@ struct LibraryGridView: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
                 Divider()
+                Picker("Sort", selection: Binding(
+                    get: { settings.order },
+                    set: { settings.order = $0 }
+                )) {
+                    ForEach(CullOrder.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
                 Toggle("Hide Already-Culled in Grid", isOn: $hideCulled)
                 Toggle("Offer Already-Culled Photos When Culling", isOn: Binding(
                     get: { settings.reOfferChecked }, set: { settings.reOfferChecked = $0 }))
@@ -720,7 +730,11 @@ struct LibraryGridView: View {
     private func requestTrash(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
         trashTargetIDs = ids
-        confirmTrash = true
+        if settings.skipTrashConfirmation {
+            trashTargets()
+        } else {
+            confirmTrash = true
+        }
     }
 
     private func trashTargets() {

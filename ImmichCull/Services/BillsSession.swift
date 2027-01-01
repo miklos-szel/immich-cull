@@ -24,7 +24,7 @@ final class BillsSession {
     private(set) var candidates: [ImmichAsset] = []
 
     // Tool settings — retained across sidebar switches.
-    var sortOrder: BillsSortOrder = .bestMatch
+    var sortOrder: BillsSortOrder
     var scanGeneration = 0
     var lastScanKey: String?
 
@@ -59,8 +59,9 @@ final class BillsSession {
 
     var canUndo: Bool { !history.isEmpty }
 
-    init(client: ImmichClient) {
+    init(client: ImmichClient, initialSortOrder: BillsSortOrder = .newestFirst) {
         self.client = client
+        self.sortOrder = initialSortOrder
     }
 
     func invalidateCache() {
@@ -121,19 +122,28 @@ final class BillsSession {
             candidates = filtered
         case .newestFirst:
             candidates = filtered.sorted {
-                ($0.takenAt ?? .distantPast) > ($1.takenAt ?? .distantPast)
+                Self.compareDates($0.takenAt, $1.takenAt, newestFirst: true)
             }
         case .oldestFirst:
             candidates = filtered.sorted {
-                ($0.takenAt ?? .distantPast) < ($1.takenAt ?? .distantPast)
+                Self.compareDates($0.takenAt, $1.takenAt, newestFirst: false)
             }
         case .largestFirst:
             candidates = filtered.sorted {
                 let lhs = $0.exifInfo?.fileSizeInByte ?? 0
                 let rhs = $1.exifInfo?.fileSizeInByte ?? 0
                 if lhs != rhs { return lhs > rhs }
-                return ($0.takenAt ?? .distantPast) > ($1.takenAt ?? .distantPast)
+                return Self.compareDates($0.takenAt, $1.takenAt, newestFirst: true)
             }
+        }
+    }
+
+    private static func compareDates(_ lhs: Date?, _ rhs: Date?, newestFirst: Bool) -> Bool {
+        switch (lhs, rhs) {
+        case let (l?, r?): return newestFirst ? l > r : l < r
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return false
         }
     }
 

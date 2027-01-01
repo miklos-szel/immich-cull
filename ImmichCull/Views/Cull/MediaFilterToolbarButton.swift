@@ -17,6 +17,8 @@ struct MediaFilterToolbarButton: View {
     var isUpdatingCulled = false
     /// Optional grid-only filter hiding already-culled thumbnails.
     var hideCulledInGrid: Binding<Bool>?
+    /// Optional date sort order picker (e.g. for browse grids & Screenshots).
+    var order: Binding<CullOrder>?
 
     var body: some View {
         Menu {
@@ -26,6 +28,16 @@ struct MediaFilterToolbarButton: View {
                 }
             }
             .pickerStyle(.inline)
+            if let order {
+                Section("Sort") {
+                    Picker("Sort", selection: order) {
+                        ForEach(CullOrder.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
             if let hideCulledInGrid {
                 Section("Grid") {
                     Toggle(isOn: hideCulledInGrid) {

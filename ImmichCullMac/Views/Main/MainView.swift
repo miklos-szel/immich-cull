@@ -75,7 +75,7 @@ struct MainView: View {
                 }
             } else if isCullingBadPhotos, let client = settings.client {
                 BadPhotosCullMacView(
-                    session: toolSessions.badPhotosSession(client: client),
+                    session: toolSessions.badPhotosSession(client: client, initialOrder: settings.order),
                     startAssetID: badPhotosStartID,
                     onTrashed: { trashed in
                         trashCount += trashed
@@ -89,7 +89,7 @@ struct MainView: View {
                 )
             } else if isCullingBills, let client = settings.client {
                 BillsCullMacView(
-                    session: toolSessions.billsSession(client: client),
+                    session: toolSessions.billsSession(client: client, initialOrder: settings.order),
                     albums: displayAlbums,
                     startAssetID: billsStartID,
                     onTrashed: { trashed in
@@ -142,6 +142,9 @@ struct MainView: View {
             QuitGuard.shared.unsentMarks = { 0 }
             if let quitCloser { QuitGuard.shared.removeCloser(quitCloser) }
         }
+        .onChange(of: settings.albumSortOrder) { _, order in
+            displayAlbums = albums.sorted(by: order)
+        }
         .task {
             async let albumsTask: Void = loadAlbums()
             async let trashTask: Void = refreshTrashCount()
@@ -187,7 +190,7 @@ struct MainView: View {
                 Label("Bills & Invoices", systemImage: "doc.text.viewfinder")
                     .tag(SidebarItem.billsInvoices)
             }
-            Section("Albums") {
+            Section {
                 ForEach(sidebarAlbums) { album in
                     Label {
                         VStack(alignment: .leading, spacing: 1) {
@@ -211,6 +214,33 @@ struct MainView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+            } header: {
+                HStack {
+                    Text("Albums")
+                    Spacer()
+                    Menu {
+                        Picker("Sort Albums", selection: Binding(
+                            get: { settings.albumSortOrder },
+                            set: { settings.albumSortOrder = $0 }
+                        )) {
+                            ForEach(AlbumSortOrder.allCases) { option in
+                                Label(option.label, systemImage: option.systemImage).tag(option)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.arrow.down")
+                            Text(settings.albumSortOrder.shortLabel)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Sort albums")
                 }
             }
         }
@@ -262,7 +292,7 @@ struct MainView: View {
                 Button("Retry") { Task { await loadAlbums() } }
             }
         } else if selection == .badPhotos, let client = settings.client {
-            BadPhotosMacView(session: toolSessions.badPhotosSession(client: client),
+            BadPhotosMacView(session: toolSessions.badPhotosSession(client: client, initialOrder: settings.order),
                              albums: displayAlbums,
                              revealID: badPhotosRevealID) { startID in
                 badPhotosStartID = startID
@@ -273,7 +303,7 @@ struct MainView: View {
             }
             .id(SidebarItem.badPhotos)
         } else if selection == .billsInvoices, let client = settings.client {
-            BillsMacView(session: toolSessions.billsSession(client: client),
+            BillsMacView(session: toolSessions.billsSession(client: client, initialOrder: settings.order),
                          albums: displayAlbums,
                          revealID: billsRevealID) { startID in
                 billsStartID = startID
@@ -284,7 +314,8 @@ struct MainView: View {
             }
             .id(SidebarItem.billsInvoices)
         } else if let selection, let mode = toolMode(for: selection), let client = settings.client {
-            SimilarPhotosMacView(mode: mode, session: toolSessions.session(for: mode, client: client),
+            SimilarPhotosMacView(mode: mode,
+                                 session: toolSessions.session(for: mode, client: client, initialOrder: settings.order),
                                  albums: displayAlbums) { trashed in
                 trashCount += trashed
                 refreshAlbums()
@@ -347,7 +378,7 @@ struct MainView: View {
         do {
             let loaded = try await client.albums()
             albums = loaded
-            displayAlbums = loaded.alphabetized
+            displayAlbums = loaded.sorted(by: settings.albumSortOrder)
             loadError = nil
         } catch is CancellationError {
             return

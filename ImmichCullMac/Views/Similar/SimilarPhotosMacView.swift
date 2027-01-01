@@ -44,7 +44,13 @@ struct SimilarPhotosMacView: View {
                         isDeleting: isDeleting,
                         onUnmark: { session.unmark($0) },
                         onUndo: undoMark,
-                        onDeleteAll: { confirmDeleteAll = true }
+                        onDeleteAll: {
+                            if settings.skipTrashConfirmation {
+                                deleteAll()
+                            } else {
+                                confirmDeleteAll = true
+                            }
+                        }
                     )
                 }
             }
@@ -79,6 +85,13 @@ struct SimilarPhotosMacView: View {
                 }
             }
             .animation(reduceMotion ? nil : .default, value: toast)
+            .onChange(of: session.sortOrder) { _, _ in
+                if mode == .similarShots, session.needsRescanForSortOrder {
+                    session.scanGeneration += 1
+                } else {
+                    session.resortGroups()
+                }
+            }
             .onChange(of: session.errorMessage) { _, message in
                 guard let message else { return }
                 actionError = message
@@ -267,6 +280,13 @@ struct SimilarPhotosMacView: View {
             }
 
             Menu {
+                Picker("Sort", selection: $session.sortOrder) {
+                    ForEach(CullOrder.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
                 Toggle("Offer Already-Reviewed", isOn: Binding(
                     get: { settings.offerReviewedSimilar },
                     set: { settings.offerReviewedSimilar = $0 }

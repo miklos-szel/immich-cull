@@ -32,7 +32,7 @@ struct BillsCullMacView: View {
                         deck: deck,
                         session: session,
                         isDeleting: isDeleting,
-                        onDeleteMarked: { confirmDeleteMarked = true },
+                        onDeleteMarked: requestDeleteMarked,
                         onDone: { onClose(nil) }
                     )
                 }
@@ -95,6 +95,14 @@ struct BillsCullMacView: View {
         }
     }
 
+    private func requestDeleteMarked() {
+        if settings.skipTrashConfirmation {
+            deleteMarked()
+        } else {
+            confirmDeleteMarked = true
+        }
+    }
+
     private var markedPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -103,7 +111,7 @@ struct BillsCullMacView: View {
                 Spacer()
                 Button("Move All to Trash", role: .destructive) {
                     showMarkedPopover = false
-                    confirmDeleteMarked = true
+                    requestDeleteMarked()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
