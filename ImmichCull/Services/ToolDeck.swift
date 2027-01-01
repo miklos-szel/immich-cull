@@ -87,14 +87,21 @@ class ToolDeck<Item: Identifiable> where Item.ID == String {
         record(item, as: .kept)
     }
 
-    /// Runs a decision that needs the server's answer first. `work` returns
-    /// false when the session refused it.
-    func decideCurrent(as outcome: Outcome, _ work: @MainActor (Item) async throws -> Bool) async throws {
-        guard !isMoving, let item = current else { return }
+    /// Starts a decision that needs the server's answer first, on the photo
+    /// that is current *now*: the deck is held before this returns, so a key
+    /// pressed before the task gets to run can't move another photo under it.
+    /// Nil when there is nothing to decide; the task's value is false when the
+    /// session refused.
+    func decideCurrent(as outcome: Outcome, _ work: @escaping @MainActor (Item) async throws -> Bool)
+        -> Task<Bool, Error>? {
+        guard !isMoving, let item = current else { return nil }
         isMoving = true
-        defer { isMoving = false }
-        guard try await work(item) else { return }
-        record(item, as: outcome)
+        return Task {
+            defer { isMoving = false }
+            guard try await work(item) else { return false }
+            record(item, as: outcome)
+            return true
+        }
     }
 
     func goToPrevious() {

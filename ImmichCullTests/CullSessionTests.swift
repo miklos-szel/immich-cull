@@ -340,6 +340,26 @@ final class CullSessionTests: XCTestCase {
         XCTAssertFalse(server.isTagged(ids[0], with: "culled"))
     }
 
+    /// The album gained the photo after this run looked, so saving it is a no-op.
+    func testAlbumBadgeIsCorrectedEvenAfterUndoAndAnotherAction() async throws {
+        let ids = server.addAssets(1)
+        server.addAlbum(id: "dest", name: "Dest")
+        let session = makeSession { $0.destinationAlbumID = "dest" }
+        await session.start()
+        let asset = try XCTUnwrap(session.current)
+        server.addAlbum(id: "dest", name: "Dest", members: ids)
+
+        session.saveCurrentToAlbum()
+        session.undo()
+        session.favoriteCurrent()
+        await session.close()
+
+        XCTAssertEqual(server.members(of: "dest"), Set(ids))
+        XCTAssertTrue(session.state(for: asset).isInDestinationAlbum)
+        XCTAssertTrue(session.state(for: asset).isFavorite)
+        XCTAssertEqual(session.savedToAlbumCount, 0)
+    }
+
     func testAPhotoTheAlbumRefusesGoesBackInTheQueue() async throws {
         let ids = server.addAssets(1)
         server.addAlbum(id: "other-album", name: "Vacation")

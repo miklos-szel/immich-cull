@@ -873,6 +873,9 @@ struct LibraryGridView: View {
                 onChanged(0)
             } catch {
                 actionError = error.localizedDescription
+                // Photos may have reached the album before it failed (e.g. the
+                // source refused to let them go), so the counts can be stale.
+                onChanged(0)
             }
         }
     }

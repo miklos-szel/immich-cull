@@ -19,6 +19,7 @@ enum Changelog {
             "Move to Album: a photo Immich refuses to add now stays in its source album (it used to be removed anyway) and stays selected, and the app says what went wrong.",
             "Undoing an album add no longer removes a photo that was already in that album before you filed it.",
             "Bad Photos and Bills & Invoices decks: going back and deciding again no longer counts or queues a photo twice, moving to an album can't act on the wrong card, and Undo no longer brings back photos already sent to the trash.",
+            "Album counts refresh after a move that only partly succeeded, and the in-album badge stays right after a quick undo.",
             "Trashing or moving photos while a grid or deck is still loading no longer makes it skip the same number of photos further down.",
             "A network hiccup no longer cuts a culling run short: loading retries, and if photos are still missing the summary says so and offers Load the Rest. Clearing every loaded photo in a grid now loads the next page instead of showing \"Nothing here\".",
             "Bad Photos finds photos again: it was skipping up to 500 photos (in a small library, all of them) as supposed bills. It also no longer uses a full CPU core in a narrow window; Offer Already-Reviewed moved into the sensitivity menu.",

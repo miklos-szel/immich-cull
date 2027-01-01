@@ -423,10 +423,10 @@ struct BillsDeckMacView: View {
     }
 
     private func moveCurrent(to album: ImmichAlbum) {
-        guard deck.current != nil, !isMoving else { return }
+        guard let move = deck.moveCurrent(to: album) else { return }
         QuitGuard.shared.run {
             do {
-                try await deck.moveCurrent(to: album)
+                guard try await move.value else { return }
                 settings.recordRecentAlbum(album.id)
                 showHUD(String(localized: "Moved to \(album.displayName)"), icon: "folder.fill", tint: .accentColor)
             } catch {

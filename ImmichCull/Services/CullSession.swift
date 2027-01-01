@@ -117,6 +117,9 @@ final class CullSession {
     /// the album (or out of it) before the swipe, so undoing the swipe must not
     /// change its membership.
     private var noOpAlbumRecordIDs: Set<UUID> = []
+    /// The record that last set each photo's destination-album state, by being
+    /// applied or undone.
+    private var latestAlbumRecordID: [String: UUID] = [:]
     /// Cached session counters, recomputed at the end of every `mutate {}`.
     private(set) var counters = CullCounters()
     /// In-flight server work per asset, so an undo can never overtake the
@@ -735,6 +738,9 @@ final class CullSession {
         let assetID = record.asset.id
         var state = assetStates[assetID] ?? AssetCullState()
         let affectsDestination = record.targetAlbumID == nil || record.targetAlbumID == destinationAlbumID
+        if affectsDestination, record.kind == .saveToAlbum || record.kind == .removeFromAlbum {
+            latestAlbumRecordID[assetID] = record.id
+        }
         switch record.kind {
         case .trash: break
         case .skip: state.isChecked = true
@@ -761,6 +767,9 @@ final class CullSession {
         let assetID = record.asset.id
         var state = assetStates[assetID] ?? AssetCullState()
         let affectsDestination = record.targetAlbumID == nil || record.targetAlbumID == destinationAlbumID
+        if affectsDestination, record.kind == .saveToAlbum || record.kind == .removeFromAlbum {
+            latestAlbumRecordID[assetID] = record.id
+        }
         // Restored rather than cleared: the asset may have carried the tag
         // before the swipe, in which case the swipe didn't make it checked and
         // the undo shouldn't make it unchecked.
@@ -904,9 +913,10 @@ final class CullSession {
         let id = record.asset.id
         mutate {
             initialStates[id, default: AssetCullState()].isInDestinationAlbum = isMember
-            // Undone before this answer arrived: undo assumed the swipe had
-            // changed the membership, and flipped it.
-            if !reviewedIDs.contains(id) {
+            // An undo before this answer arrived assumed the swipe had changed
+            // the membership, and flipped it. Asked of the album state alone:
+            // the photo may have been reviewed again since, by a favorite.
+            if latestAlbumRecordID[id] == record.id {
                 assetStates[id, default: AssetCullState()].isInDestinationAlbum = isMember
             }
         }

@@ -17,8 +17,8 @@ final class BillsDeckSession: ToolDeck<ImmichAsset> {
         ))
     }
 
-    func moveCurrent(to album: ImmichAlbum) async throws {
-        try await decideCurrent(as: .moved) { asset in
+    func moveCurrent(to album: ImmichAlbum) -> Task<Bool, Error>? {
+        decideCurrent(as: .moved) { [session] asset in
             try await !session.moveToAlbum([asset], album: album).applied.isEmpty
         }
     }
