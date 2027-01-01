@@ -31,7 +31,7 @@ struct BadPhotosCullMacView: View {
                         deck: deck,
                         session: session,
                         isDeleting: isDeleting,
-                        onDeleteMarked: { confirmDeleteMarked = true },
+                        onDeleteMarked: requestDeleteMarked,
                         onDone: { onClose(nil) }
                     )
                 }
@@ -94,6 +94,14 @@ struct BadPhotosCullMacView: View {
         }
     }
 
+    private func requestDeleteMarked() {
+        if settings.skipTrashConfirmation {
+            deleteMarked()
+        } else {
+            confirmDeleteMarked = true
+        }
+    }
+
     private var subtitle: String {
         if let issue = session.issueFilter {
             return "\(session.sensitivity.label) · \(issue.label)"
@@ -109,7 +117,7 @@ struct BadPhotosCullMacView: View {
                 Spacer()
                 Button("Move All to Trash", role: .destructive) {
                     showMarkedPopover = false
-                    confirmDeleteMarked = true
+                    requestDeleteMarked()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)

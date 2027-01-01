@@ -40,7 +40,7 @@ final class BadPhotosSession {
     var scope: AlbumSelection = .entireLibrary
     var sensitivity: PhotoQualitySensitivity = .balanced
     var issueFilter: BadPhotoIssue?
-    var sortOrder: BadPhotoSortOrder = .worstFirst
+    var sortOrder: BadPhotoSortOrder
     var scanGeneration = 0
     var lastScanKey: String?
 
@@ -79,10 +79,12 @@ final class BadPhotosSession {
     var canUndo: Bool { !history.isEmpty }
 
     init(client: ImmichClient,
+         initialSortOrder: BadPhotoSortOrder = .newestFirst,
          analyzer: @escaping Analyzer = { asset, client in
              await PhotoQualityAnalyzer.analyze(asset, client: client)
          }) {
         self.client = client
+        self.sortOrder = initialSortOrder
         self.analyzer = analyzer
     }
 
@@ -92,13 +94,14 @@ final class BadPhotosSession {
     }
 
     func scan(in selection: AlbumSelection, sensitivity: PhotoQualitySensitivity,
-              tags: ToolReviewTagSettings, forceRefresh: Bool = false) async {
+              tags: ToolReviewTagSettings, order: CullOrder = .newestFirst,
+              forceRefresh: Bool = false) async {
         self.sensitivity = sensitivity
         if forceRefresh { invalidateCache() }
 
         let trimmed = tags.reviewTagName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTag = trimmed.isEmpty ? "bad-reviewed" : trimmed
-        let cacheKey = "\(selection.id)|\(effectiveTag)|\(tags.offerReviewed)"
+        let cacheKey = "\(selection.id)|\(effectiveTag)|\(tags.offerReviewed)|\(order.rawValue)"
         if scanCacheKey == cacheKey, !scannedItems.isEmpty, phase == .ready {
             offerReviewed = tags.offerReviewed
             rebuildCandidates()
@@ -120,7 +123,7 @@ final class BadPhotosSession {
             let reviewedSnapshot = reviewedIDs
             let skippedCounter = SkippedCounter()
             let photos = try await client.fetchAssets(
-                albumIDs: selection.albumIDs, tagIDs: nil, order: "desc", limit: Self.maxAssets,
+                albumIDs: selection.albumIDs, tagIDs: nil, order: order.apiValue, limit: Self.maxAssets,
                 type: "IMAGE", isNotInAlbum: selection.isNotInAlbum ? true : nil,
                 visibility: "timeline", withExif: true
             ) { asset in
@@ -195,16 +198,25 @@ final class BadPhotosSession {
         case .worstFirst:
             candidates = filtered.sorted {
                 if $0.severity != $1.severity { return $0.severity > $1.severity }
-                return ($0.asset.takenAt ?? .distantPast) > ($1.asset.takenAt ?? .distantPast)
+                return Self.compareDates($0.asset.takenAt, $1.asset.takenAt, newestFirst: true)
             }
         case .newestFirst:
             candidates = filtered.sorted {
-                ($0.asset.takenAt ?? .distantPast) > ($1.asset.takenAt ?? .distantPast)
+                Self.compareDates($0.asset.takenAt, $1.asset.takenAt, newestFirst: true)
             }
         case .oldestFirst:
             candidates = filtered.sorted {
-                ($0.asset.takenAt ?? .distantPast) < ($1.asset.takenAt ?? .distantPast)
+                Self.compareDates($0.asset.takenAt, $1.asset.takenAt, newestFirst: false)
             }
+        }
+    }
+
+    private static func compareDates(_ lhs: Date?, _ rhs: Date?, newestFirst: Bool) -> Bool {
+        switch (lhs, rhs) {
+        case let (l?, r?): return newestFirst ? l > r : l < r
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return false
         }
     }
 

@@ -88,7 +88,13 @@ struct BadPhotosMacView: View {
                             isDeleting: isDeleting,
                             onUnmark: { session.unmark($0) },
                             onUndo: undoAction,
-                            onDeleteAll: { confirmDeleteAll = true }
+                            onDeleteAll: {
+                                if settings.skipTrashConfirmation {
+                                    deleteAll()
+                                } else {
+                                    confirmDeleteAll = true
+                                }
+                            }
                         )
                     }
                 }
@@ -707,14 +713,18 @@ struct BadPhotosMacView: View {
                               offerReviewed: settings.offerReviewedBad)
     }
 
+    private var fetchOrder: CullOrder {
+        session.sortOrder == .oldestFirst ? .oldestFirst : .newestFirst
+    }
+
     private var scanKey: String {
-        "\(session.scope.id)|\(reviewTags.reviewTagName)|\(reviewTags.offerReviewed)|\(session.scanGeneration)"
+        "\(session.scope.id)|\(reviewTags.reviewTagName)|\(reviewTags.offerReviewed)|\(fetchOrder.rawValue)|\(session.scanGeneration)"
     }
 
     private func runScan() async {
         let key = scanKey
         selectedIDs = []
-        await session.scan(in: session.scope, sensitivity: session.sensitivity, tags: reviewTags)
+        await session.scan(in: session.scope, sensitivity: session.sensitivity, tags: reviewTags, order: fetchOrder)
         if session.phase == .ready { session.lastScanKey = key }
     }
 

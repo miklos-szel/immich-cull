@@ -214,4 +214,37 @@ final class BadPhotosSessionTests: XCTestCase {
 
         XCTAssertEqual(session.candidates.map(\.id), ["blurPhoto"])
     }
+
+    func testScanPassesDateOrderAndSortsCandidatesNewestOldestWorstFirst() async {
+        server.add(.init(id: "old", fileName: "old.jpg", localDateTime: "2026-01-01T10:00:00.000Z"))
+        server.add(.init(id: "new", fileName: "new.jpg", localDateTime: "2026-06-01T10:00:00.000Z"))
+        server.add(.init(id: "mid", fileName: "mid.jpg", localDateTime: "2026-03-01T10:00:00.000Z"))
+
+        let metricsByID: [String: PhotoQualityMetrics] = [
+            "old": Self.blurryMetrics,
+            "mid": PhotoQualityMetrics(
+                peakSharpness: 5, meanSharpness: 4, darkFraction: 0.95, brightFraction: 0.0,
+                lumaStdDev: 4, aestheticsScore: -0.9, isUtility: true, faceQuality: nil,
+                pixelWidth: 640, pixelHeight: 480, hasMediaError: true
+            ),
+            "new": Self.blurryMetrics,
+        ]
+        let session = BadPhotosSession(client: MockImmich.client(), initialSortOrder: .oldestFirst) { asset, _ in
+            metricsByID[asset.id] ?? .empty
+        }
+        await session.scan(in: .entireLibrary, sensitivity: .balanced, tags: defaultTags, order: .oldestFirst)
+
+        let searchBody = server.requests("POST", "/api/search/metadata")
+            .first { $0.body["tagIds"] == nil }?.body
+        XCTAssertEqual(searchBody?["order"] as? String, "asc")
+        XCTAssertEqual(session.candidates.map(\.id), ["old", "mid", "new"])
+
+        session.sortOrder = .newestFirst
+        session.rebuildCandidates()
+        XCTAssertEqual(session.candidates.map(\.id), ["new", "mid", "old"])
+
+        session.sortOrder = .worstFirst
+        session.rebuildCandidates()
+        XCTAssertEqual(session.candidates.first?.id, "mid")
+    }
 }

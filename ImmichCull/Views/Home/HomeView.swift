@@ -25,6 +25,7 @@ struct HomeView: View {
     /// Cleanup screens are pushed onto this path; emptying it means we're back
     /// on Home, which is one of the points where album counts may be stale.
     @State private var cleanupPath: [CleanupRoute] = []
+    @State private var toolSessions = ToolSessions()
 
     var body: some View {
         NavigationStack(path: $cleanupPath) {
@@ -98,12 +99,15 @@ struct HomeView: View {
             // statistics re-read, which would lag the writes it just made.
             .fullScreenCover(item: $cullRequest, onDismiss: refreshAlbums) { request in
                 CullView(selection: request.selection, startAssetID: request.startAssetID,
-                         mediaFilter: request.mediaFilter) { trashDelta in
+                         mediaFilter: request.mediaFilter, albums: displayAlbums) { trashDelta in
                     trashCount = max(0, trashCount + trashDelta)
                 }
             }
             .navigationDestination(for: CleanupRoute.self) { route in
-                CleanupDestinationView(route: route)
+                CleanupDestinationView(route: route, toolSessions: toolSessions, albums: displayAlbums) { trashed in
+                    trashCount += trashed
+                    refreshAlbums()
+                }
             }
             .onChange(of: cleanupPath) { _, path in
                 if path.isEmpty { refreshHome() }
@@ -133,33 +137,44 @@ struct HomeView: View {
 
     private var albumList: some View {
         List {
-            // Cleanup finders are temporarily hidden pending refinement; every
-            // code path (CleanupRoute, the views, ImmichClient calls) is retained.
-            // TODO: re-enable duplicates / blurry / screenshots / receipts finders.
-            // Section {
-            //     NavigationLink(value: CleanupRoute.duplicates) {
-            //         Label("Find Duplicates", systemImage: "square.on.square")
-            //     }
-            //     NavigationLink(value: CleanupRoute.blurry) {
-            //         Label("Find Blurry Photos", systemImage: "camera.filters")
-            //     }
-            //     NavigationLink(value: CleanupRoute.screenshots) {
-            //         Label("Find Screenshots", systemImage: "camera.viewfinder")
-            //     }
-            //     NavigationLink(value: CleanupRoute.receipts) {
-            //         Label("Find Receipts & Bills", systemImage: "doc.text.viewfinder")
-            //     }
-            // } header: {
-            //     Text("Cleanup")
-            // }
-
             let client = settings.client
             let query = albumSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-            Section {
-                if query.isEmpty {
+            if query.isEmpty {
+                Section {
                     EntireRollRowView(open: { streamSelection = .entireLibrary })
                     NotInAnyAlbumRowView(open: { streamSelection = .notInAnyAlbum })
                 }
+                Section("Tools") {
+                    NavigationLink(value: CleanupRoute.similarPhotos) {
+                        Label(SimilarGroupingMode.similarShots.title,
+                              systemImage: SimilarGroupingMode.similarShots.systemImage)
+                    }
+                    NavigationLink(value: CleanupRoute.duplicates) {
+                        Label(SimilarGroupingMode.duplicates.title,
+                              systemImage: SimilarGroupingMode.duplicates.systemImage)
+                    }
+                    NavigationLink(value: CleanupRoute.badPhotos) {
+                        Label("Bad Photos", systemImage: "photo.badge.exclamationmark")
+                    }
+                    Button {
+                        streamSelection = .screenshots
+                    } label: {
+                        HStack {
+                            Label("Screenshots", systemImage: "camera.viewfinder")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .foregroundStyle(.tertiary)
+                                .font(.footnote.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    NavigationLink(value: CleanupRoute.bills) {
+                        Label("Bills & Invoices", systemImage: "doc.text.viewfinder")
+                    }
+                }
+            }
+            Section {
                 ForEach(filteredAlbums) { album in
                     AlbumRowView(
                         album: album,
@@ -167,6 +182,31 @@ struct HomeView: View {
                         apiKey: settings.apiKey,
                         open: { streamSelection = .albums([album]) }
                     )
+                }
+            } header: {
+                HStack {
+                    Text("Albums")
+                    Spacer()
+                    Menu {
+                        Picker("Sort Albums", selection: Binding(
+                            get: { settings.albumSortOrder },
+                            set: { settings.albumSortOrder = $0 }
+                        )) {
+                            ForEach(AlbumSortOrder.allCases) { option in
+                                Label(option.label, systemImage: option.systemImage).tag(option)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.arrow.down")
+                            Text(settings.albumSortOrder.shortLabel)
+                        }
+                        .font(.caption.weight(.medium))
+                        .textCase(nil)
+                    }
+                    .accessibilityLabel("Sort albums, \(settings.albumSortOrder.label)")
                 }
             } footer: {
                 if albums.isEmpty {
@@ -185,7 +225,7 @@ struct HomeView: View {
     }
 
     private var displayAlbums: [ImmichAlbum] {
-        albums.sorted(by: settings.order)
+        albums.sorted(by: settings.albumSortOrder)
     }
 
     private var filteredAlbums: [ImmichAlbum] {

@@ -1,8 +1,8 @@
 import Foundation
 
 enum CleanupRoute: Hashable {
+    case similarPhotos
     case duplicates
-    case blurry
-    case screenshots
-    case receipts
+    case badPhotos
+    case bills
 }

@@ -213,4 +213,34 @@ final class SimilarPhotosSessionTests: XCTestCase {
         XCTAssertTrue(rescanned.assets.contains { session.isKept($0, in: rescanned) },
                       "a remaining group must keep at least one photo by default")
     }
+
+    func testSortOrderSortsSimilarAndDuplicateGroupsByDateAndPassesFetchOrder() async {
+        server.add(.init(id: "old1", fileName: "old1.jpg", localDateTime: "2025-01-01T10:00:00.000Z"))
+        server.add(.init(id: "old2", fileName: "old2.jpg", localDateTime: "2025-01-01T10:00:01.000Z"))
+        server.add(.init(id: "new1", fileName: "new1.jpg", localDateTime: "2026-06-01T10:00:00.000Z"))
+        server.add(.init(id: "new2", fileName: "new2.jpg", localDateTime: "2026-06-01T10:00:01.000Z"))
+        server.addDuplicateGroup(id: "g-old", members: ["old1", "old2"])
+        server.addDuplicateGroup(id: "g-new", members: ["new1", "new2"])
+
+        let dupSession = SimilarPhotosSession(client: MockImmich.client(), initialSortOrder: .oldestFirst)
+        await dupSession.loadDuplicates(tags: tags)
+        XCTAssertEqual(dupSession.groups.map(\.id), ["g-old", "g-new"])
+
+        dupSession.sortOrder = .newestFirst
+        dupSession.resortGroups()
+        XCTAssertEqual(dupSession.groups.map(\.id), ["g-new", "g-old"])
+
+        let simSession = SimilarPhotosSession(client: MockImmich.client(), initialSortOrder: .oldestFirst)
+        await simSession.scanSimilarShots(in: .entireLibrary, maxGap: 10, strictness: .loose, tags: tags)
+        let searchBody = server.requests("POST", "/api/search/metadata")
+            .first { $0.body["tagIds"] == nil }?.body
+        XCTAssertEqual(searchBody?["order"] as? String, "asc")
+        XCTAssertEqual(simSession.groups.map(\.takenAt?.description),
+                       simSession.groups.sorted { ($0.takenAt ?? .distantFuture) < ($1.takenAt ?? .distantFuture) }.map(\.takenAt?.description))
+
+        simSession.sortOrder = .newestFirst
+        simSession.resortGroups()
+        XCTAssertEqual(simSession.groups.map(\.takenAt?.description),
+                       simSession.groups.sorted { ($0.takenAt ?? .distantPast) > ($1.takenAt ?? .distantPast) }.map(\.takenAt?.description))
+    }
 }

@@ -21,9 +21,14 @@ struct GeneralSettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            Section("Culling") {
+            Section {
                 Toggle("Show file name and date", isOn: $settings.showCardInfo)
                 Toggle("Also delete from this Mac's Photos", isOn: $settings.alsoDeleteFromPhotos)
+                Toggle("Skip confirmation when moving to trash", isOn: $settings.skipTrashConfirmation)
+            } header: {
+                Text("Culling")
+            } footer: {
+                Text("When skipping confirmation is enabled, moving items to the Immich trash happens immediately. Permanent deletes in the Trash Bin still ask to confirm.")
             }
         }
         .formStyle(.grouped)

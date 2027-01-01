@@ -29,10 +29,26 @@ extension Array where Element == ImmichAlbum {
     }
 
     /// A–Z by name, the way Finder sorts ("Album 2" before "Album 10").
-    /// The Mac sidebar uses this; iOS follows the newest/oldest setting.
     var alphabetized: [ImmichAlbum] {
         map { (album: $0, name: $0.displayName) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map(\.album)
+    }
+
+    /// Orders albums using the user's album sort selector (defaulting to date
+    /// descending). Undated albums sort last in both date directions.
+    func sorted(by order: AlbumSortOrder) -> [ImmichAlbum] {
+        switch order {
+        case .dateDesc:
+            sorted(by: .newestFirst)
+        case .dateAsc:
+            sorted(by: .oldestFirst)
+        case .nameAsc:
+            alphabetized
+        case .nameDesc:
+            map { (album: $0, name: $0.displayName) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+                .map(\.album)
+        }
     }
 }

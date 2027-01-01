@@ -10,6 +10,7 @@ struct CullDeckView: View {
     let session: CullSession
     let client: ImmichClient
     var isVideoPaused = false
+    var onAddToAlbum: (() -> Void)? = nil
 
     @Environment(SettingsStore.self) private var settings
     @State private var isCommitting = false
@@ -33,10 +34,17 @@ struct CullDeckView: View {
             }
             SessionStatsView(session: session)
             HStack {
-                Button("Undo", systemImage: "arrow.uturn.backward", action: session.undo)
-                    .disabled(!session.canUndo || isCommitting)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                HStack(spacing: 14) {
+                    Button("Undo", systemImage: "arrow.uturn.backward", action: session.undo)
+                        .disabled(!session.canUndo || isCommitting)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    if let onAddToAlbum {
+                        Button("Add to Album", systemImage: "rectangle.stack.badge.plus", action: onAddToAlbum)
+                            .labelStyle(.iconOnly)
+                            .disabled(session.current == nil || isCommitting)
+                    }
+                }
                 Spacer()
                 GestureLegendView()
             }

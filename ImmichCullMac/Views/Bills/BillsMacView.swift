@@ -83,7 +83,13 @@ struct BillsMacView: View {
                             isDeleting: isDeleting,
                             onUnmark: { session.unmark($0) },
                             onUndo: undoAction,
-                            onDeleteAll: { confirmDeleteAll = true }
+                            onDeleteAll: {
+                                if settings.skipTrashConfirmation {
+                                    deleteAll()
+                                } else {
+                                    confirmDeleteAll = true
+                                }
+                            }
                         )
                     }
                 }

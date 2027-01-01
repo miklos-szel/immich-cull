@@ -18,11 +18,13 @@ final class BillsSessionTests: XCTestCase {
 
         let session = BillsSession(client: MockImmich.client())
         await session.scan(tags: defaultTags)
-        XCTAssertEqual(session.candidates.map(\.id), ["b2", "b1", "b3"])
-
-        session.sortOrder = .newestFirst
-        session.rebuildCandidates()
+        // Defaults to Newest First (date descending).
+        XCTAssertEqual(session.sortOrder, .newestFirst)
         XCTAssertEqual(session.candidates.map(\.id), ["b2", "b3", "b1"])
+
+        session.sortOrder = .bestMatch
+        session.rebuildCandidates()
+        XCTAssertEqual(session.candidates.map(\.id), ["b2", "b1", "b3"])
 
         session.sortOrder = .oldestFirst
         session.rebuildCandidates()

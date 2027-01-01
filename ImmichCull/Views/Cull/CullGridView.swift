@@ -8,6 +8,7 @@ struct CullGridView: View {
     let client: ImmichClient
     let title: String
 
+    @Environment(SettingsStore.self) private var settings
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedIDs: Set<String> = []
@@ -157,7 +158,11 @@ struct CullGridView: View {
     }
 
     private func confirmTrash() {
-        isConfirmingTrash = true
+        if settings.skipTrashConfirmation {
+            trashSelected()
+        } else {
+            isConfirmingTrash = true
+        }
     }
 
     private func trashSelected() {

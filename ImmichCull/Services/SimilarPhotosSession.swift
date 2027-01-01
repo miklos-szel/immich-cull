@@ -53,6 +53,7 @@ final class SimilarPhotosSession {
     var scope: AlbumSelection = .entireLibrary
     var maxGap: TimeInterval = 5
     var strictness: SimilarityStrictness = .normal
+    var sortOrder: CullOrder
     /// Bumped to force a full rescan with unchanged settings.
     var scanGeneration = 0
     /// The settings the current results were found with.
@@ -73,10 +74,18 @@ final class SimilarPhotosSession {
     // In-memory burst & Vision analysis cache so changing `strictness` or
     // toggling `offerReviewed` re-clusters instantaneously without redownloading.
     private var burstCacheKey: String?
+    private var cachedFetchOrder: CullOrder?
+    private var lastScanHitCap = false
     private var cachedBursts: [[ImmichAsset]] = []
     private var analysisCache: [String: ImageAnalysis] = [:]
     /// Raw duplicate groups from the last server fetch, for instant offerReviewed toggle.
     private var rawDuplicates: [SimilarGroup]?
+
+    /// True when changing `sortOrder` needs a fresh server fetch because the
+    /// last Similar Shots scan hit `maxAssets` and fetched from the opposite end.
+    var needsRescanForSortOrder: Bool {
+        lastScanHitCap && cachedFetchOrder != nil && cachedFetchOrder != sortOrder
+    }
 
     private struct MarkBatch {
         let groups: [(group: SimilarGroup, index: Int, keep: Set<String>)]
@@ -99,8 +108,9 @@ final class SimilarPhotosSession {
 
     var canUndoMark: Bool { !markHistory.isEmpty }
 
-    init(client: ImmichClient) {
+    init(client: ImmichClient, initialSortOrder: CullOrder = .newestFirst) {
         self.client = client
+        self.sortOrder = initialSortOrder
     }
 
     // MARK: Scanning
@@ -108,6 +118,8 @@ final class SimilarPhotosSession {
     /// Invalidates cached bursts & Vision analyses so the next scan fetches fresh data.
     func invalidateCache() {
         burstCacheKey = nil
+        cachedFetchOrder = nil
+        lastScanHitCap = false
         cachedBursts = []
         analysisCache = [:]
         rawDuplicates = nil
@@ -118,7 +130,7 @@ final class SimilarPhotosSession {
     /// hitting the server.
     func canReclusterLocally(scope: AlbumSelection, maxGap: TimeInterval, tags: ToolReviewTagSettings) -> Bool {
         let key = "\(scope.id)|\(maxGap)"
-        guard burstCacheKey == key, !cachedBursts.isEmpty else { return false }
+        guard burstCacheKey == key, !cachedBursts.isEmpty, !needsRescanForSortOrder else { return false }
         let wantedTag = tags.reviewTagName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTag = wantedTag.isEmpty ? "similar-reviewed" : wantedTag
         guard reviewTag?.value == effectiveTag else { return false }
@@ -135,7 +147,7 @@ final class SimilarPhotosSession {
                           forceRefresh: Bool = false) async {
         if forceRefresh { invalidateCache() }
         let cacheKey = "\(selection.id)|\(maxGap)"
-        let reuseBursts = (burstCacheKey == cacheKey && !cachedBursts.isEmpty)
+        let reuseBursts = (burstCacheKey == cacheKey && !cachedBursts.isEmpty && !needsRescanForSortOrder)
 
         if !reuseBursts {
             phase = .loading
@@ -153,13 +165,16 @@ final class SimilarPhotosSession {
             if reuseBursts {
                 bursts = cachedBursts
             } else {
+                let fetchOrder = sortOrder
                 let photos = try await client.fetchAssets(
-                    albumIDs: selection.albumIDs, tagIDs: nil, order: "desc", limit: Self.maxAssets,
+                    albumIDs: selection.albumIDs, tagIDs: nil, order: fetchOrder.apiValue, limit: Self.maxAssets,
                     type: "IMAGE", isNotInAlbum: selection.isNotInAlbum ? true : nil,
                     visibility: "timeline", withExif: true
                 ) { $0.type == .image && !($0.isTrashed ?? false) }
                 try Task.checkCancellation()
                 scannedCount = photos.count
+                lastScanHitCap = photos.count >= Self.maxAssets
+                cachedFetchOrder = fetchOrder
                 bursts = SimilarPhotoGrouper.bursts(photos, maxGap: maxGap)
                 cachedBursts = bursts
                 burstCacheKey = cacheKey
@@ -227,9 +242,30 @@ final class SimilarPhotosSession {
                     suggestedKeepIDs: SimilarPhotoGrouper.suggestedKeepers(in: members, qualities: qualities)))
             }
         }
-        let keyed = result.map { (group: $0, takenAt: $0.takenAt ?? .distantPast) }
-        let sorted = keyed.sorted { $0.takenAt > $1.takenAt }.map(\.group)
-        publish(sorted, extraHiddenCount: preSkippedReviewed)
+        publish(sortGroups(result), extraHiddenCount: preSkippedReviewed)
+    }
+
+    /// Re-sorts the currently displayed groups in place by `sortOrder` without
+    /// hitting the server or losing any keep/trash selections.
+    func resortGroups() {
+        groups = sortGroups(groups)
+    }
+
+    private func sortGroups(_ list: [SimilarGroup]) -> [SimilarGroup] {
+        let newestFirst = (sortOrder == .newestFirst)
+        return list
+            .map { (group: $0, takenAt: $0.takenAt) }
+            .sorted { left, right in
+                switch (left.takenAt, right.takenAt) {
+                case let (l?, r?):
+                    if l == r { return left.group.id < right.group.id }
+                    return newestFirst ? l > r : l < r
+                case (_?, nil): return true
+                case (nil, _?): return false
+                case (nil, nil): return left.group.id < right.group.id
+                }
+            }
+            .map(\.group)
     }
 
     func loadDuplicates(tags: ToolReviewTagSettings) async {
@@ -244,7 +280,9 @@ final class SimilarPhotosSession {
             let duplicates = try await client.duplicates()
             try Task.checkCancellation()
             scannedCount = 0
-            let parsed = duplicates.map(SimilarGroup.init(duplicate:)).filter { $0.assets.count > 1 }
+            lastScanHitCap = false
+            cachedFetchOrder = nil
+            let parsed = sortGroups(duplicates.map(SimilarGroup.init(duplicate:)).filter { $0.assets.count > 1 })
             rawDuplicates = parsed
             publish(parsed)
             let generation = listGeneration

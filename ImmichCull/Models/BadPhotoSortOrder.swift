@@ -15,4 +15,19 @@ enum BadPhotoSortOrder: String, CaseIterable, Identifiable, Sendable {
         case .oldestFirst: String(localized: "Oldest First")
         }
     }
+
+    var systemImage: String {
+        switch self {
+        case .worstFirst: "exclamationmark.triangle"
+        case .newestFirst: "calendar"
+        case .oldestFirst: "calendar.badge.clock"
+        }
+    }
+
+    static func from(_ order: CullOrder) -> BadPhotoSortOrder {
+        switch order {
+        case .newestFirst: .newestFirst
+        case .oldestFirst: .oldestFirst
+        }
+    }
 }

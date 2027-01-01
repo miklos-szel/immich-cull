@@ -1,8 +1,9 @@
 import Foundation
 
-/// One `SimilarPhotosSession` per tool, created on first use and kept for the
-/// main window's lifetime. A plain cache, deliberately not `@Observable`:
-/// creating a session while the view body runs must not invalidate it.
+/// One session per cleanup/review tool, created on first use and kept for the
+/// window/screen's lifetime so scan results and pending marks survive switching
+/// between views. A plain cache, deliberately not `@Observable`: creating a
+/// session while a view body runs must not invalidate it.
 @MainActor
 final class ToolSessions {
     private var sessions: [SimilarGroupingMode: SimilarPhotosSession] = [:]
@@ -22,23 +23,26 @@ final class ToolSessions {
         await bills?.waitForTagging()
     }
 
-    func session(for mode: SimilarGroupingMode, client: ImmichClient) -> SimilarPhotosSession {
+    func session(for mode: SimilarGroupingMode, client: ImmichClient,
+                 initialOrder: CullOrder = .newestFirst) -> SimilarPhotosSession {
         if let session = sessions[mode] { return session }
-        let session = SimilarPhotosSession(client: client)
+        let session = SimilarPhotosSession(client: client, initialSortOrder: initialOrder)
         sessions[mode] = session
         return session
     }
 
-    func badPhotosSession(client: ImmichClient) -> BadPhotosSession {
+    func badPhotosSession(client: ImmichClient,
+                          initialOrder: CullOrder = .newestFirst) -> BadPhotosSession {
         if let badPhotos { return badPhotos }
-        let session = BadPhotosSession(client: client)
+        let session = BadPhotosSession(client: client, initialSortOrder: .from(initialOrder))
         badPhotos = session
         return session
     }
 
-    func billsSession(client: ImmichClient) -> BillsSession {
+    func billsSession(client: ImmichClient,
+                      initialOrder: CullOrder = .newestFirst) -> BillsSession {
         if let bills { return bills }
-        let session = BillsSession(client: client)
+        let session = BillsSession(client: client, initialSortOrder: .from(initialOrder))
         bills = session
         return session
     }

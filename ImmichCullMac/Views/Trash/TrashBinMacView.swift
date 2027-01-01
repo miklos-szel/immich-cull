@@ -18,6 +18,7 @@ struct TrashBinMacView: View {
     @State private var anchorID: String?
     @State private var phase: Phase = .loading
     @State private var confirmDelete = false
+    @State private var confirmEmpty = false
     @State private var actionError: String?
     @State private var isWorking = false
     @State private var isSearchingPhotoLibrary = false
@@ -48,6 +49,9 @@ struct TrashBinMacView: View {
         .onChange(of: confirmDelete) { _, shown in
             if !shown { gridFocused = true }
         }
+        .onChange(of: confirmEmpty) { _, shown in
+            if !shown { gridFocused = true }
+        }
         .alert("Something went wrong", isPresented: Binding(
             get: { actionError != nil }, set: { if !$0 { actionError = nil; gridFocused = true } })) {
             Button("OK", role: .cancel) {}
@@ -55,7 +59,19 @@ struct TrashBinMacView: View {
             Text(actionError ?? "")
         }
         .confirmationDialog(deletePrompt, isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete Permanently", role: .destructive) { QuitGuard.shared.run { await permanentlyDelete() } }
+            Button("Delete Permanently", role: .destructive) {
+                let targets = assets.filter { selectedIDs.contains($0.id) }
+                QuitGuard.shared.run { await permanentlyDelete(targets) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This can't be undone. Matching photos are also removed from this Mac's Photos library.")
+        }
+        .confirmationDialog(emptyPrompt, isPresented: $confirmEmpty, titleVisibility: .visible) {
+            Button("Delete All Permanently", role: .destructive) {
+                let targets = assets
+                QuitGuard.shared.run { await permanentlyDelete(targets) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This can't be undone. Matching photos are also removed from this Mac's Photos library.")
@@ -89,6 +105,14 @@ struct TrashBinMacView: View {
                     Label("Delete", systemImage: "trash")
                 }
                 .disabled(selectedIDs.isEmpty)
+                Button(role: .destructive) {
+                    confirmEmpty = true
+                } label: {
+                    Label(assets.count >= Self.loadLimit
+                          ? String(localized: "Delete \(assets.count) Shown")
+                          : String(localized: "Delete All"),
+                          systemImage: "trash.slash")
+                }
             }
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
         }
@@ -142,6 +166,10 @@ struct TrashBinMacView: View {
 
     private var deletePrompt: String {
         String(inflected: "Permanently delete ^[\(selectedIDs.count) item](inflect: true)?")
+    }
+
+    private var emptyPrompt: String {
+        String(inflected: "Permanently delete ^[\(assets.count) item](inflect: true)?")
     }
 
     private func handleClick(_ id: String) {
@@ -207,10 +235,8 @@ struct TrashBinMacView: View {
         }
     }
 
-    private func permanentlyDelete() async {
-        guard !isWorking else { return }
-        let targets = assets.filter { selectedIDs.contains($0.id) }
-        guard !targets.isEmpty else { return }
+    private func permanentlyDelete(_ targets: [ImmichAsset]) async {
+        guard !isWorking, !targets.isEmpty else { return }
         isWorking = true
         defer {
             isWorking = false
